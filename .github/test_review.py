@@ -4,6 +4,12 @@ from pathlib import Path
 
 
 class ReviewTest(unittest.TestCase):
+    def test_binary_marker(self):
+        check = runpy.run_path(str(Path(__file__).with_name('review.py')))['reviewable']
+        self.assertTrue(check("+if 'GIT binary patch' in diff:"))
+        self.assertFalse(check('diff --git a/a b/a\nGIT binary patch\nliteral 7'))
+        self.assertFalse(check(''))
+
     def test_gate(self):
         script = Path(__file__).with_name('review.py')
         self.assertTrue(script.exists(), 'レビューの判定処理がない')

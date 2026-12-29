@@ -21,11 +21,15 @@ def git(*args):
     return subprocess.check_output(['git', *args]).decode('utf-8')
 
 
+def reviewable(diff):
+    return bool(diff.strip()) and 'GIT binary patch' not in diff.split('\n')
+
+
 def main():
     pr = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())['pull_request']
     base, head = pr['base']['sha'], pr['head']['sha']
     diff = git('diff', '--no-ext-diff', '--no-textconv', '--binary', base+'...'+head)
-    if not diff.strip() or 'GIT binary patch' in diff:
+    if not reviewable(diff):
         raise SystemExit('空の差分またはバイナリは自動判定できません')
     data = {'title': pr['title'], 'description': pr['body'], 'diff': diff}
     for file in ('AGENTS.md', 'PHILOSOPHY.md'):
