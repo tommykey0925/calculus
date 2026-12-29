@@ -1,0 +1,23 @@
+import runpy
+import unittest
+from pathlib import Path
+
+
+class ReviewTest(unittest.TestCase):
+    def test_gate(self):
+        script = Path(__file__).with_name('review.py')
+        self.assertTrue(script.exists(), 'レビューの判定処理がない')
+        gate = runpy.run_path(str(script))['passed']
+        for verdict, reason, end, ok in [
+            ('pass', '具体的な根拠', 'stop', True),
+            ('block', '不整合あり', 'stop', False),
+            ('unknown', '不明', 'stop', False),
+            ('pass', ' ', 'stop', False),
+            ('pass', '途中', 'length', False),
+        ]:
+            with self.subTest(verdict=verdict, reason=reason):
+                self.assertEqual(gate(verdict, reason, end), ok)
+
+
+if __name__ == '__main__':
+    unittest.main()
