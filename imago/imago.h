@@ -17,9 +17,19 @@ struct instruction {
     uint8_t value;
 };
 
+struct imago_trace {
+    size_t address;
+    size_t next_address;
+    struct instruction ins;
+    uint8_t reg;
+    uint8_t next_reg;
+};
+
 /* 使用中は呼び出し側で size バイトの配列を保持する。 */
 struct imago imago_load(const uint8_t *memory, size_t size);
 void imago_reset(struct imago *machine);
 bool imago_fetch(const struct imago *machine, struct instruction *out);
+/* 記録が不要なら trace に NULL を渡す。 */
+bool imago_step(struct imago *machine, struct imago_trace *trace);
 
 #endif

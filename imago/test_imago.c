@@ -24,6 +24,43 @@ static void test_bounds(void)
     puts("末尾・残り1バイト・範囲外・空のメモリを確認");
 }
 
+static void check_step(struct imago *machine, size_t next, uint8_t result)
+{
+    struct imago before = *machine;
+    struct imago_trace trace;
+    assert(imago_step(machine, &trace));
+    assert(machine->address == next && machine->reg == result);
+    assert(trace.address == before.address && trace.reg == before.reg);
+    assert(trace.ins.opcode == before.memory[before.address]);
+    assert(trace.ins.value == before.memory[before.address + 1]);
+    assert(trace.next_address == next && trace.next_reg == result);
+    printf("%02X %02X: 番地%zu→%zu レジスタ%u→%u\n",
+           trace.ins.opcode, trace.ins.value, trace.address, trace.next_address,
+           trace.reg, trace.next_reg);
+}
+
+static void test_steps(void)
+{
+    struct imago machine = imago_load(program, sizeof program);
+    check_step(&machine, 2, 2);
+    check_step(&machine, 4, 5);
+
+    const uint8_t overflow[] = {0x01, 0xFF, 0x02, 0x01, 0x02, 0x07, 0x01, 0x00};
+    machine = imago_load(overflow, sizeof overflow);
+    check_step(&machine, 2, 255);
+    check_step(&machine, 4, 0);
+    check_step(&machine, 6, 7);
+    check_step(&machine, 8, 0);
+
+    const uint8_t partial[] = {0x01, 0xFF, 0x02};
+    machine = imago_load(partial, sizeof partial);
+    assert(imago_step(&machine, NULL));
+    struct imago_trace trace = {.next_address = 42};
+    assert(!imago_step(&machine, &trace));
+    assert(machine.address == 2 && machine.reg == 255);
+    assert(trace.next_address == 42);
+}
+
 int main(void)
 {
     struct imago machine = imago_load(program, sizeof program);
@@ -46,5 +83,6 @@ int main(void)
     printf("初期化後: 番地=%zu レジスタ=%u 命令=%02X 値=%02X\n",
            machine.address, machine.reg, ins.opcode, ins.value);
     test_bounds();
+    test_steps();
     return 0;
 }
