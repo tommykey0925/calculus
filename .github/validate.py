@@ -1,11 +1,12 @@
-"""文書のみの初期段階で、分野の欠落と未対応の実装追加を検出する。"""
+"""分野の欠落と検査対象外の実装追加を検出する。"""
 from pathlib import Path
 import subprocess
 
 files = subprocess.check_output(['git', 'ls-files', '-z']).decode().split('\0')
 for name in filter(None, files):
     if name not in {'.github/validate.py', '.github/workflows/ci.yml',
-                    '.github/codex_gate.py', '.github/test_codex_gate.py'} and not name.endswith('.md'):
+                    '.github/codex_gate.py', '.github/test_codex_gate.py',
+                    'imago/imago.h', 'imago/imago.c', 'imago/test_imago.c'} and not name.endswith('.md'):
         raise SystemExit(f'追加するファイルに対応した検査が必要です: {name}')
     if Path(name).is_symlink() or not Path(name).read_text().strip():
         raise SystemExit(f'無効なファイル: {name}')
