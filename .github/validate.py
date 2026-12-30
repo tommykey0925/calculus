@@ -4,8 +4,7 @@ import subprocess
 
 files = subprocess.check_output(['git', 'ls-files', '-z']).decode().split('\0')
 for name in filter(None, files):
-    if name not in {'.github/validate.py', '.github/workflows/ci.yml',
-                    '.github/review.py', '.github/test_review.py'} and not name.endswith('.md'):
+    if name not in {'.github/validate.py', '.github/workflows/ci.yml'} and not name.endswith('.md'):
         raise SystemExit(f'追加するファイルに対応した検査が必要です: {name}')
     if Path(name).is_symlink() or not Path(name).read_text().strip():
         raise SystemExit(f'無効なファイル: {name}')
