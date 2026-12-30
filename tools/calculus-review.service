@@ -1,0 +1,10 @@
+[Unit]
+Description=Calculus Codex review requests
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I %h/.local/lib/calculus/request_review.py
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+UMask=0077
