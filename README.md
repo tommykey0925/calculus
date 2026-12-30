@@ -4,6 +4,8 @@
 
 最初の目標は [Imagoで最初のプログラムを動かす](https://github.com/tommykey0925/calculus/issues/17) こと。週3〜5時間、6週間を目安に、独自の命令で2と3を足して5を一度だけ表示し、停止する。
 
+[最初のプログラムを紙の上で動かす](docs/specifications/mens.md)と、どの命令でレジスタの値が5になるかを追える。
+
 [Calculus の美学](PHILOSOPHY.md) に、名前の付け方や設計で大切にすることを記した。
 
 ## なぜラテン語なのか
