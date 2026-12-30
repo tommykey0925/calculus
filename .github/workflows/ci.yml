@@ -12,27 +12,26 @@ jobs:
           persist-credentials: false
       - run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
       - run: python3 -I .github/validate.py
-      - run: python3 -I .github/test_review.py
+      - run: python3 -I .github/test_codex_gate.py
   independent-review:
     runs-on: ubuntu-latest
+    timeout-minutes: 12
     permissions:
+      pull-requests: read
       contents: read
-    timeout-minutes: 25
     concurrency:
       group: review-${{ github.event.pull_request.number }}
       cancel-in-progress: true
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          fetch-depth: 0
           persist-credentials: false
-      - name: Start Ollama
-        run: |
-          docker run -d --name reviewer -p 127.0.0.1:11434:11434 ollama/ollama@sha256:a5409cb903d30f9cd67e9f430dd336ddc9274e16fd78f75b675c42065991b4fd
-          curl --fail --retry 8 --retry-all-errors --retry-max-time 60 http://127.0.0.1:11434/api/version
-          docker exec reviewer ollama pull qwen3:4b
-      - name: Review diff
-        run: python3 -I .github/review.py
+      - name: Verify Codex review for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 -I .github/codex_gate.py
   dependencies:
     runs-on: ubuntu-latest
     steps:
