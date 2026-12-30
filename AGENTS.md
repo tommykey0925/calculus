@@ -18,7 +18,7 @@
 
 必須チェックは `validation`、`dependencies`、`secrets`、`independent-review`。最後の項目はGitHub Actionsが自動実行する。手動で成功を登録しない。
 
-## Review guidelines
+## Code Review Rules
 
 - 指摘は日本語で書く。変更前に動いた条件と、変更後に問題が起きる入力や操作を具体的に示す。
 - 関連Issueの合格条件、共通仕様、検証結果を差分と照合する。参照できない資料は未確認と明記する。
