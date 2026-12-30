@@ -12,47 +12,26 @@ jobs:
           persist-credentials: false
       - run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
       - run: python3 -I .github/validate.py
+      - run: python3 -I .github/test_codex_gate.py
   independent-review:
     runs-on: ubuntu-latest
     timeout-minutes: 12
     permissions:
       pull-requests: read
+      contents: read
     concurrency:
       group: review-${{ github.event.pull_request.number }}
       cancel-in-progress: true
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
       - name: Verify Codex review for this commit
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          python3 -I - <<'PY'
-          import json, os, subprocess, time
-          repo = os.environ['GITHUB_REPOSITORY']
-          number = os.environ['PR_NUMBER']
-          head = os.environ['HEAD_SHA']
-          prefix = '<!-- codex-review-state:v1 '
-          endpoint = f'repos/{repo}/issues/{number}/comments?per_page=100'
-          for _ in range(40):
-              pages = json.loads(subprocess.check_output(['gh', 'api', '--paginate', '--slurp', endpoint]))
-              for comment in reversed([c for page in pages for c in page]):
-                  if comment['user']['id'] != 199175422 or comment['user']['type'] != 'Bot':
-                      continue
-                  lines = [s for s in comment['body'].splitlines() if s.startswith(prefix)]
-                  if not lines:
-                      continue
-                  state = json.loads(lines[0][len(prefix):].removesuffix(' -->'))['code_review']
-                  if state.get('commit_sha') != head or state.get('status') != 'completed':
-                      break
-                  print(head, comment['html_url'])
-                  if state.get('has_any_findings') is False and state.get('has_unresolved_findings') is False:
-                      print('Codex: completed, no findings')
-                      raise SystemExit(0)
-                  raise SystemExit('Codexの指摘を確認してください')
-              time.sleep(15)
-          raise SystemExit('最新コミットのCodex判定がありません。レビュー後に再実行してください')
-          PY
+        run: python3 -I .github/codex_gate.py
   dependencies:
     runs-on: ubuntu-latest
     steps:
