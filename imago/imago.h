@@ -14,6 +14,10 @@ struct imago {
     FILE *output;
     bool halted;
     FILE *errors;
+    /* waiting は直前の LEGE が入力待ち。input_ready が真なら input は未読。 */
+    bool waiting;
+    bool input_ready;
+    uint8_t input;
 };
 
 struct instruction {

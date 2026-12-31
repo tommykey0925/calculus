@@ -38,7 +38,7 @@ d=$(mktemp -d) && git archive HEAD | tar -x -C "$d" && (
 
 ## Lingua で同じプログラムを書く
 
-[4命令の対応表と入力例](docs/specifications/lingua.md)で、上の実行記録と1行ずつ照合できる。[命令名にラテン語を選んだ理由](docs/decisions/lingua.md)には、英語と日本語で書いた場合も記した。
+[8命令の対応表と入力例](docs/specifications/lingua.md)で、上の実行記録と1行ずつ照合できる。[命令名にラテン語を選んだ理由](docs/decisions/lingua.md)には、英語と日本語で書いた場合も記した。
 
 Interpres でこの4行を機械語に変換し、手書きの8バイトと照合する。続けて変換結果を Imago で実行する。
 

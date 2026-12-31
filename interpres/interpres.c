@@ -25,26 +25,28 @@ static bool decimal(const char *digits, size_t length, uint8_t *result)
 
 static bool encode(const char *line, size_t length, uint8_t *out)
 {
-    if (length == 7 && memcmp(line, "MONSTRA", 7) == 0) {
-        out[0] = 0x03;
-        out[1] = 0;
-    } else if (length == 5 && memcmp(line, "SISTE", 5) == 0) {
-        out[0] = 0x04;
-        out[1] = 0;
-    } else {
-        if (length <= 5) {
-            return false;
+    static const struct {
+        const char *name;
+        uint8_t opcode;
+        bool operand;
+    } instructions[] = {
+        {"PONE", 1, true}, {"ADDE", 2, true}, {"MONSTRA", 3, false},
+        {"SISTE", 4, false}, {"LEGE", 5, false}, {"EMITTE", 6, false},
+        {"SALTAZ", 7, true}, {"SALTA", 8, true},
+    };
+    const char *space = memchr(line, ' ', length);
+    size_t n = space ? (size_t)(space - line) : length;
+    for (size_t i = 0; i < sizeof instructions / sizeof instructions[0]; ++i) {
+        if (strlen(instructions[i].name) == n && !memcmp(line, instructions[i].name, n)) {
+            out[0] = instructions[i].opcode;
+            out[1] = 0;
+            if (!instructions[i].operand) {
+                return !space;
+            }
+            return space && decimal(space + 1, length - n - 1, out + 1);
         }
-        if (memcmp(line, "PONE ", 5) == 0) {
-            out[0] = 0x01;
-        } else if (memcmp(line, "ADDE ", 5) == 0) {
-            out[0] = 0x02;
-        } else {
-            return false;
-        }
-        return decimal(line + 5, length - 5, out + 1);
     }
-    return true;
+    return false;
 }
 
 size_t interpres_assemble(const char *source, size_t length,
@@ -65,6 +67,13 @@ size_t interpres_assemble(const char *source, size_t length,
         size_t consumed = n + (end != NULL);
         source += consumed;
         length -= consumed;
+    }
+    /* 前方への分岐は命令列の末尾が決まってから検査する。 */
+    for (size_t i = 0; i < used; i += 2) {
+        if ((program[i] == 7 || program[i] == 8) &&
+            (program[i + 1] % 2 != 0 || program[i + 1] >= used)) {
+            return 0;
+        }
     }
     return used;
 }

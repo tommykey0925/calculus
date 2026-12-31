@@ -12,6 +12,9 @@ void imago_reset(struct imago *machine)
     machine->address = 0;
     machine->reg = 0;
     machine->halted = false;
+    machine->waiting = false;
+    machine->input_ready = false;
+    machine->input = 0;
 }
 
 bool imago_fetch(const struct imago *machine, struct instruction *out)
@@ -34,6 +37,7 @@ bool imago_step(struct imago *machine, struct imago_trace *trace)
     }
 
     uint8_t result = machine->reg;
+    size_t next = machine->address + 2;
     bool displayed = false;
     switch (ins.opcode) {
     case 0x01:
@@ -56,6 +60,33 @@ bool imago_step(struct imago *machine, struct imago_trace *trace)
         }
         machine->halted = true;
         break;
+    case 0x05:
+        if (ins.value != 0) {
+            return false;
+        }
+        if (!machine->input_ready) {
+            machine->waiting = true;
+            return false;
+        }
+        result = machine->input;
+        machine->input_ready = false;
+        machine->waiting = false;
+        break;
+    case 0x06:
+        if (ins.value != 0 || !machine->output ||
+            fputc(result, machine->output) == EOF || fflush(machine->output) != 0) {
+            return false;
+        }
+        break;
+    case 0x07:
+    case 0x08:
+        if (ins.value % 2 != 0 || (size_t)ins.value + 2 > machine->size) {
+            return false;
+        }
+        if (ins.opcode == 0x08 || result == 0) {
+            next = ins.value;
+        }
+        break;
     default:
         machine->halted = true;
         if (machine->errors) {
@@ -66,7 +97,6 @@ bool imago_step(struct imago *machine, struct imago_trace *trace)
         return false;
     }
 
-    size_t next = machine->address + 2;
     if (trace) {
         *trace = (struct imago_trace){
             .address = machine->address, .next_address = next, .ins = ins,
