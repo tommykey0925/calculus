@@ -19,6 +19,12 @@ jobs:
             -fsanitize=address,undefined -fno-sanitize-recover=all -g \
             imago/imago.c imago/test_imago.c -o "$RUNNER_TEMP/test_imago"
           "$RUNNER_TEMP/test_imago"
+      - name: Assemble Lingua and execute the result in Imago
+        run: |
+          gcc -std=c17 -Wall -Wextra -Wpedantic -Wconversion -Werror -fanalyzer \
+            -fsanitize=address,undefined -fno-sanitize-recover=all -g \
+            imago/imago.c interpres/interpres.c interpres/test_interpres.c -o "$RUNNER_TEMP/test_interpres"
+          timeout 10 "$RUNNER_TEMP/test_interpres"
       - name: Check the first program and its final state
         run: |
           gcc -std=c17 -Wall -Wextra -Wpedantic -Wconversion -Werror -fanalyzer \
