@@ -13,6 +13,12 @@ jobs:
       - run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
       - run: python3 -I .github/validate.py
       - run: python3 -I .github/test_codex_gate.py
+      - name: Check Nexus truth tables and intermediate signals
+        run: |
+          gcc -std=c17 -Wall -Wextra -Wpedantic -Wconversion -Werror -fanalyzer \
+            -fsanitize=address,undefined -fno-sanitize-recover=all -g \
+            nexus/test_nexus.c -o "$RUNNER_TEMP/test_nexus"
+          timeout 10 "$RUNNER_TEMP/test_nexus"
       - name: Analyze Imago and test memory access
         run: |
           gcc -std=c17 -Wall -Wextra -Wpedantic -Wconversion -Werror -fanalyzer \
