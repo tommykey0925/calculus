@@ -4,12 +4,15 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 struct imago {
     const uint8_t *memory;
     size_t size;
     size_t address;
     uint8_t reg;
+    FILE *output;
+    bool halted;
 };
 
 struct instruction {
@@ -23,6 +26,8 @@ struct imago_trace {
     struct instruction ins;
     uint8_t reg;
     uint8_t next_reg;
+    bool displayed;
+    bool halted;
 };
 
 /* 使用中は呼び出し側で size バイトの配列を保持する。 */

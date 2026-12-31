@@ -2,18 +2,21 @@
 
 struct imago imago_load(const uint8_t *memory, size_t size)
 {
-    return (struct imago){.memory = memory, .size = size};
+    return (struct imago){.memory = memory, .size = size, .output = stdout};
 }
 
 void imago_reset(struct imago *machine)
 {
-    *machine = imago_load(machine->memory, machine->size);
+    machine->address = 0;
+    machine->reg = 0;
+    machine->halted = false;
 }
 
 bool imago_fetch(const struct imago *machine, struct instruction *out)
 {
     size_t address = machine->address;
-    if (!machine->memory || address >= machine->size || machine->size - address < 2) {
+    if (machine->halted || !machine->memory || address >= machine->size ||
+        machine->size - address < 2) {
         return false;
     }
     out->opcode = machine->memory[address];
@@ -28,13 +31,28 @@ bool imago_step(struct imago *machine, struct imago_trace *trace)
         return false;
     }
 
-    uint8_t result;
+    uint8_t result = machine->reg;
+    bool displayed = false;
     switch (ins.opcode) {
     case 0x01:
         result = ins.value;
         break;
     case 0x02:
         result = (uint8_t)(machine->reg + ins.value);
+        break;
+    case 0x03:
+        if (ins.value != 0 || !machine->output ||
+            fprintf(machine->output, "%u", (unsigned)result) < 0 ||
+            fflush(machine->output) != 0) {
+            return false;
+        }
+        displayed = true;
+        break;
+    case 0x04:
+        if (ins.value != 0) {
+            return false;
+        }
+        machine->halted = true;
         break;
     default:
         return false;
@@ -45,6 +63,7 @@ bool imago_step(struct imago *machine, struct imago_trace *trace)
         *trace = (struct imago_trace){
             .address = machine->address, .next_address = next, .ins = ins,
             .reg = machine->reg, .next_reg = result,
+            .displayed = displayed, .halted = machine->halted,
         };
     }
     machine->reg = result;

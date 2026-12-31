@@ -34,6 +34,9 @@ static void check_step(struct imago *machine, size_t next, uint8_t result)
     assert(trace.ins.opcode == before.memory[before.address]);
     assert(trace.ins.value == before.memory[before.address + 1]);
     assert(trace.next_address == next && trace.next_reg == result);
+    assert(trace.displayed == (trace.ins.opcode == 3));
+    assert(trace.halted == (trace.ins.opcode == 4));
+    assert(machine->halted == trace.halted);
     printf("%02X %02X: 番地%zu→%zu レジスタ%u→%u\n",
            trace.ins.opcode, trace.ins.value, trace.address, trace.next_address,
            trace.reg, trace.next_reg);
@@ -42,8 +45,20 @@ static void check_step(struct imago *machine, size_t next, uint8_t result)
 static void test_steps(void)
 {
     struct imago machine = imago_load(program, sizeof program);
+    FILE *output = tmpfile();
+    assert(output);
+    machine.output = output;
     check_step(&machine, 2, 2);
     check_step(&machine, 4, 5);
+    assert(ftell(output) == 0);
+    check_step(&machine, 6, 5);
+    assert(ftell(output) == 1);
+    check_step(&machine, 8, 5);
+    assert(!imago_step(&machine, NULL));
+    assert(machine.address == 8 && machine.reg == 5 && machine.halted);
+    rewind(output);
+    assert(fgetc(output) == '5' && fgetc(output) == EOF && feof(output));
+    fclose(output);
 
     const uint8_t overflow[] = {0x01, 0xFF, 0x02, 0x01, 0x02, 0x07, 0x01, 0x00};
     machine = imago_load(overflow, sizeof overflow);
@@ -59,6 +74,29 @@ static void test_steps(void)
     assert(!imago_step(&machine, &trace));
     assert(machine.address == 2 && machine.reg == 255);
     assert(trace.next_address == 42);
+}
+
+static void test_halt_before_end(void)
+{
+    const uint8_t bytes[] = {4, 0, 3, 0};
+    struct imago machine = imago_load(bytes, sizeof bytes);
+    FILE *output = tmpfile();
+    assert(output);
+    machine.output = output;
+    assert(imago_step(&machine, NULL) && machine.halted);
+    struct instruction ins = {1, 42};
+    struct imago_trace trace = {.next_address = 42};
+    assert(!imago_fetch(&machine, &ins));
+    assert(ins.opcode == 1 && ins.value == 42);
+    assert(!imago_step(&machine, &trace));
+    assert(trace.next_address == 42 && ftell(output) == 0);
+    assert(machine.address == 2 && machine.reg == 0 && machine.halted);
+    printf("停止後: 番地=%zu 停止=%d 出力=%ldバイト\n",
+           machine.address, machine.halted, ftell(output));
+    imago_reset(&machine);
+    assert(!machine.halted && machine.address == 0 && machine.output == output);
+    assert(imago_fetch(&machine, &ins) && ins.opcode == 4);
+    fclose(output);
 }
 
 int main(void)
@@ -84,5 +122,6 @@ int main(void)
            machine.address, machine.reg, ins.opcode, ins.value);
     test_bounds();
     test_steps();
+    test_halt_before_end();
     return 0;
 }
