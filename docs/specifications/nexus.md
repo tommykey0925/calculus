@@ -73,3 +73,26 @@ gcc -std=c17 nexus/test_byte.c -o test_byte && ./test_byte
 ```sh
 gcc -std=c17 nexus/test_mens.c imago/imago.c -o test_mens && ./test_mens
 ```
+
+## Anima を起動する
+
+[仮想回路版](../../nexus/anima.c)も [Imago 版](../../anima/main.c)も `NUCLEUS_BOOT TESTA_LOOP` を Interpres で変換する。新しく展開したリポジトリのルートで次を実行する。
+
+```sh
+set -e
+gcc -std=c17 anima/main.c imago/imago.c interpres/interpres.c -o ref
+gcc -std=c17 nexus/anima.c interpres/interpres.c -o gates
+printf VX | ./ref >expected 2>boot
+printf VX | ./gates >reply 2>trace
+cmp expected reply
+grep -v '^回路 ' trace | diff -u boot -
+```
+
+標準出力は `1?`。標準エラー出力の「回路」行は直後の命令または待機に対応する。`store=1` の4行で `work` は `11223344` から順に先頭の1バイトずつが0になる。`branch=1` は条件分岐命令の印で、分岐の成立は `take` で読む。
+
+```text
+番地10で待機 → V → 86+170 → 0 → zero=1 take=1 → 番地20 → 1 → 番地10で待機
+             → X → 88+170 → 2 → zero=0 take=0 → 番地16 → ? → 番地10で待機
+```
+
+番地64ビット、作業4バイトでは制御・選択・番地計算が1,359個、加算器が72個、記憶が32個×7バイトで計1,655ゲート。命令を繰り返しても同じ回路を使う。各ゲートを仮に上側の並列2個と下側の直列2個で作ると、トランジスタは1,655×4＝6,620個相当になる。前節の除外分やクロック、配線の駆動回路は含まない。論理の共有や簡略化もしていないため、実機全体の必要数や下限を示す値ではない。
