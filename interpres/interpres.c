@@ -32,7 +32,7 @@ static bool encode(const char *line, size_t length, uint8_t *out)
     } instructions[] = {
         {"PONE", 1, true}, {"ADDE", 2, true}, {"MONSTRA", 3, false},
         {"SISTE", 4, false}, {"LEGE", 5, false}, {"EMITTE", 6, false},
-        {"SALTAZ", 7, true}, {"SALTA", 8, true},
+        {"SALTAZ", 7, true}, {"SALTA", 8, true}, {"SCRIBE", 9, true},
     };
     const char *space = memchr(line, ' ', length);
     size_t n = space ? (size_t)(space - line) : length;
