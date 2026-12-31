@@ -89,6 +89,32 @@ jobs:
           timeout 10 ./run-anima </dev/null >reply 2>boot
           test ! -s reply
           tail -n 1 boot | grep -Fx '入力待ち 番地10 レジスタ0'
+      - name: Compare Anima on virtual gates with Imago
+        shell: bash
+        run: |
+          gcc -std=c17 -Wall -Wextra -Wpedantic -Wconversion -Werror -fanalyzer \
+            -fsanitize=address,undefined -fno-sanitize-recover=all -g \
+            nexus/anima.c interpres/interpres.c -o "$RUNNER_TEMP/gate-anima"
+          cd "$RUNNER_TEMP"
+          for input in '' VX; do
+            printf '%s' "$input" | timeout 10 ./run-anima >reference 2>expected
+            printf '%s' "$input" | timeout 10 ./gate-anima >actual 2>trace
+            cmp reference actual
+            grep -v '^回路 ' trace | diff -u expected -
+            test "$(grep -c '^回路 gates=1655 ' trace)" = "$(wc -l <expected)"
+            grep ' store=1 ' trace | cut -d' ' -f4 >store
+            diff -u - store <<'EXPECTED'
+          work=00223344
+          work=00003344
+          work=00000044
+          work=00000000
+          EXPECTED
+          done
+          grep '^回路 .* branch=1 ' trace | cut -d' ' -f6- >branch
+          diff -u - branch <<'EXPECTED'
+          zero=1 take=1
+          zero=0 take=0
+          EXPECTED
       - name: Check the first program and its final state
         run: |
           gcc -std=c17 -Wall -Wextra -Wpedantic -Wconversion -Werror -fanalyzer \
