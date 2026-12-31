@@ -25,6 +25,12 @@ jobs:
             -fsanitize=address,undefined -fno-sanitize-recover=all -g \
             nexus/test_byte.c -o "$RUNNER_TEMP/test_byte"
           timeout 10 "$RUNNER_TEMP/test_byte"
+      - name: Compare Mens signals and instruction effects with Imago
+        run: |
+          gcc -std=c17 -Wall -Wextra -Wpedantic -Wconversion -Werror -fanalyzer \
+            -fsanitize=address,undefined -fno-sanitize-recover=all -g \
+            nexus/test_mens.c imago/imago.c -o "$RUNNER_TEMP/test_mens"
+          timeout 20 "$RUNNER_TEMP/test_mens"
       - name: Analyze Imago and test memory access
         run: |
           gcc -std=c17 -Wall -Wextra -Wpedantic -Wconversion -Werror -fanalyzer \
