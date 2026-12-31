@@ -19,6 +19,16 @@ jobs:
             -fsanitize=address,undefined -fno-sanitize-recover=all -g \
             imago/imago.c imago/test_imago.c -o "$RUNNER_TEMP/test_imago"
           "$RUNNER_TEMP/test_imago"
+      - name: Check the first program and its final state
+        run: |
+          gcc -std=c17 -Wall -Wextra -Wpedantic -Wconversion -Werror -fanalyzer \
+            -fsanitize=address,undefined -fno-sanitize-recover=all -g \
+            imago/imago.c imago/demo.c -o "$RUNNER_TEMP/demo"
+          cd "$RUNNER_TEMP"
+          timeout 10 ./demo >result 2>trace || { cat trace; exit 1; }
+          printf '5' | cmp - result
+          cat trace
+          tail -n 1 trace | grep -Fx '04 00: 番地6→8 レジスタ5→5 停止'
   independent-review:
     runs-on: ubuntu-latest
     timeout-minutes: 12
