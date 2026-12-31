@@ -34,7 +34,11 @@ d=$(mktemp -d) && git archive HEAD | tar -x -C "$d" && (
 第1週に紙で追った番地とレジスタの変化を、第3週から実行記録で追えるようになった。第5週には、未知の命令で止まった番地も確認できた。
 
 - 続ける習慣：命令を増やす前に手計算の表を書き、同じ入力の実行記録と照合する。
-- 次の課題：C の配列を手で書かずに済むよう、[Lingua の命令の書き方](https://github.com/tommykey0925/calculus/issues/12)を決める。
+- 次の課題：C の配列を手で書かずに済むよう、[アセンブラを作る](https://github.com/tommykey0925/calculus/issues/9)。
+
+## Lingua で同じプログラムを書く
+
+[4命令の対応表と入力例](docs/specifications/lingua.md)で、上の実行記録と1行ずつ照合できる。[命令名にラテン語を選んだ理由](docs/decisions/lingua.md)には、英語と日本語で書いた場合も記した。
 
 ## なぜラテン語なのか
 
