@@ -51,3 +51,25 @@ gcc -std=c17 nexus/test_nexus.c -o test_nexus && ./test_nexus
 ```sh
 gcc -std=c17 nexus/test_byte.c -o test_byte && ./test_byte
 ```
+
+## Mens の命令回路
+
+[回路](../../nexus/mens.h)の `Mens` をゼロ初期化し、命令列と長さを `memory` と `size` に設定する。初期値を入れた別の配列と長さを `work` と `work_size` に設定する。出力先は `output`、診断先は `errors` に指定する。`mens_step(&m, &s)` は[命令](mens.md)が完了したときだけ真を返す。`MensSignals` の記録先は必須で、未完了でも今回の信号に置き換わる。
+
+```text
+番地 → fetch → opcode → decode[1..9] → 書き込み・分岐・入出力の許可
+             → operand ┬→ 加算器 ← レジスタ
+                        ├→ 即値・和・入力から選択 → write → acc
+                        ├→ 分岐先と番地+2から選択 → 完了時に番地更新
+                        └→ select[i] → work[i] ← レジスタ
+```
+
+`LEGE` で `waiting` が立ったら `input` に値を置き、`input_ready` を立てて同じ番地を再実行する。値65なら `read` と `write` が立ち、`acc.value` が65になる。続く `SALTAZ` では `zero=0` なので `take=0`。値0を読むと両信号が1になる。
+
+`gates[0]` から `count` 個に制御・選択・番地計算の入出力を評価順に残す。`mens_gates(&s)` はこれに `add` の72個と、`opcode`、`operand`、`acc`、各作業バイトの32個ずつを加える。作業領域は先頭256バイトまで。番地幅64ビット、作業4バイトで1,655個。配列の境界判定、命令列の格納、ステップ間の番地と状態フラグの保存、文字への変換とファイル操作はC側で、数に含めない。
+
+[比較テスト](../../nexus/test_mens.c)では入力65、0の順で全9命令を通り、その後に命令番号と値の全組を試す。
+
+```sh
+gcc -std=c17 nexus/test_mens.c imago/imago.c -o test_mens && ./test_mens
+```

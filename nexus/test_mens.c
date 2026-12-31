@@ -1,0 +1,138 @@
+#include "mens.h"
+#include "../imago/imago.h"
+#include <assert.h>
+#include <string.h>
+
+static unsigned steps, seen;
+
+static void compare(Mens *m, struct imago *ref, bool log)
+{
+    size_t pc = ref->address;
+    uint8_t reg = ref->reg;
+    bool fetched = !ref->halted && ref->memory && pc < ref->size && ref->size - pc >= 2;
+    MensSignals s;
+    bool done = mens_step(m, &s);
+    struct imago_trace trace;
+    assert(done == imago_step(ref, &trace));
+    assert(m->address == ref->address && m->reg == ref->reg);
+    assert(m->waiting == ref->waiting && m->halted == ref->halted);
+    assert(m->input_ready == ref->input_ready && s.fetch == fetched);
+    if (ref->work)
+        assert(memcmp(m->work, ref->work, ref->work_size) == 0);
+    if (ref->output) {
+        rewind(ref->output);
+        rewind(m->output);
+        int ch;
+        do {
+            ch = fgetc(ref->output);
+            assert(ch == fgetc(m->output));
+        } while (ch != EOF);
+        assert(!ferror(ref->output) && !ferror(m->output));
+    }
+    ++steps;
+    assert(s.cells == (ref->work ? ref->work_size : 0));
+    if (!fetched) {
+        assert(!done && !s.write && !s.store && !s.take);
+        return;
+    }
+    unsigned op = ref->memory[pc], value = ref->memory[pc + 1];
+    assert(s.opcode.value == op && s.operand.value == value);
+    assert(s.opcode.bits[0].q.out == ((op & 1) != 0));
+    assert(s.operand.bits[7].q.out == (value >= 128));
+    for (unsigned i = 1; i <= 9; ++i)
+        assert(s.decode[i] == (op == i));
+    assert(s.zero == (reg == 0));
+    assert(s.add.sum == (uint8_t)(reg + value));
+    assert(s.add.bits[7].carry.out == (reg + value > 255));
+    assert(s.take == (done && (op == 8 || (op == 7 && !reg))));
+    assert(s.write == (done && (op == 1 || op == 2 || op == 5)));
+    assert(s.store == (done && op == 9));
+    assert(s.read == (done && op == 5));
+    assert(s.display == (done && op == 3));
+    assert(s.emit == (done && op == 6));
+    assert(s.acc.value == ref->reg);
+    for (size_t i = 0; i < s.cells; ++i) {
+        assert(s.select[i] == (s.store && i == value));
+        assert(s.work[i].value == ref->work[i]);
+    }
+    for (size_t i = 0; i < s.count; ++i) {
+        NexusGate g = s.gates[i];
+        assert(g.out == !(g.a && g.b));
+    }
+    if (done) {
+        assert(trace.ins.opcode == s.opcode.value && trace.ins.value == s.operand.value);
+        assert(trace.displayed == s.display && trace.next_address == m->address);
+        seen |= 1u << op;
+    }
+    if (log)
+        printf("%zu %02X %02X -> %zu reg=%u wait=%d take=%d store=%d halt=%d gates=%zu\n",
+               pc, op, value, m->address, (unsigned)m->reg, m->waiting, s.take,
+               s.store, m->halted, mens_gates(&s));
+}
+
+int main(void)
+{
+    const uint8_t program[] = {1,2, 2,3, 3,0, 5,0, 7,16, 9,1, 6,0, 8,6, 4,0};
+    uint8_t a[4] = {1,2,3,4}, b[4] = {1,2,3,4};
+    Mens m = {.memory=program, .size=sizeof program, .work=a, .work_size=4, .output=tmpfile()};
+    struct imago r = imago_load(program, sizeof program);
+    r.work = b;
+    r.work_size = 4;
+    r.output = tmpfile();
+    r.errors = NULL;
+    assert(m.output && r.output);
+    unsigned inputs = 0;
+    for (unsigned i = 0; i < 20 && !r.halted; ++i) {
+        if (r.waiting) {
+            m.input = r.input = inputs++ ? 0 : 65;
+            m.input_ready = r.input_ready = true;
+        }
+        compare(&m, &r, true);
+    }
+    assert(r.halted && inputs == 2 && a[1] == 65 && seen == 0x3fe);
+    compare(&m, &r, false);
+    rewind(m.output);
+    int first = fgetc(m.output), second = fgetc(m.output);
+    assert(first == '5' && second == 'A' && fgetc(m.output) == EOF);
+    printf("output=%c%c work[1]=%u\n", first, second, (unsigned)a[1]);
+    fclose(m.output);
+    fclose(r.output);
+
+    uint8_t code[258] = {[254]=1, [255]=255, [256]=2, [257]=1};
+    uint8_t x[256] = {0}, y[256] = {0};
+    for (unsigned op = 0; op < 256; ++op) {
+        code[0] = (uint8_t)op;
+        for (unsigned v = 0; v < 256; ++v) {
+            code[1] = (uint8_t)v;
+            m = (Mens){.memory=code, .size=sizeof code, .reg=255};
+            r = imago_load(code, sizeof code);
+            r.errors = r.output = NULL;
+            r.reg = 255;
+            if (op == 9) {
+                m.work = x;
+                r.work = y;
+                m.work_size = r.work_size = sizeof x;
+            }
+            compare(&m, &r, false);
+            if (op == 8 && v == 254) {
+                compare(&m, &r, false);
+                compare(&m, &r, false);
+                compare(&m, &r, false);
+            }
+        }
+    }
+    for (unsigned op = 7; op <= 9; ++op) {
+        code[0] = (uint8_t)op;
+        code[1] = 2;
+        m = (Mens){.memory=code, .size=3, .reg=1, .work=a, .work_size=2};
+        r = imago_load(code, 3);
+        r.output = NULL;
+        r.reg = 1;
+        r.work = b;
+        r.work_size = 2;
+        compare(&m, &r, false);
+        m.size = r.size = 1;
+        compare(&m, &r, false);
+    }
+    printf("steps=%u completed_mask=%03X\n", steps, seen);
+}

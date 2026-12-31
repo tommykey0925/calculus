@@ -8,6 +8,7 @@ for name in filter(None, files):
                     '.github/codex_gate.py', '.github/test_codex_gate.py',
                     'nexus/nexus.h', 'nexus/test_nexus.c',
                     'nexus/byte.h', 'nexus/test_byte.c',
+                    'nexus/mens.h', 'nexus/test_mens.c',
                     'imago/imago.h', 'imago/imago.c', 'imago/demo.c',
                     'imago/test_imago.c', 'interpres/interpres.h',
                     'interpres/interpres.c', 'interpres/test_interpres.c',

@@ -1,0 +1,170 @@
+#ifndef NEXUS_MENS_H
+#define NEXUS_MENS_H
+
+#include "byte.h"
+#include <assert.h>
+#include <stdio.h>
+
+typedef struct {
+    const uint8_t *memory;
+    size_t size, address;
+    uint8_t reg, input;
+    bool waiting, input_ready, halted;
+    uint8_t *work;
+    size_t work_size;
+    FILE *output, *errors;
+} Mens;
+
+typedef struct {
+    // 固定部、番地の各桁、作業メモリの各番地の順に上限を確保する。
+    NexusGate gates[512 + 16 * sizeof(size_t) * 8 + 26 * 256];
+    size_t count, cells;
+    bool fetch, decode[10], zero, take, read, write, display, emit, store;
+    MemoriaStep opcode, operand;
+    MensAddition add;
+    MemoriaStep acc, work[256];
+    bool select[256];
+} MensSignals;
+
+static inline size_t mens_gates(const MensSignals *s)
+{
+    return s->count + 72 + 32 * (3 + s->cells);
+}
+
+static inline bool mens_gate(MensSignals *s, bool a, bool b)
+{
+    assert(s->count < sizeof s->gates / sizeof s->gates[0]);
+    NexusGate g = nexus_nand(a, b);
+    s->gates[s->count++] = g;
+    return g.out;
+}
+
+static inline bool mens_invert(MensSignals *s, bool a)
+{
+    return mens_gate(s, a, a);
+}
+
+static inline bool mens_both(MensSignals *s, bool a, bool b)
+{
+    return mens_invert(s, mens_gate(s, a, b));
+}
+
+static inline bool mens_either(MensSignals *s, bool a, bool b)
+{
+    bool left = mens_invert(s, a);
+    return mens_gate(s, left, mens_invert(s, b));
+}
+
+// pattern は固定配線。0の桁だけ反転してから全桁の論理積を取る。
+static inline bool mens_matches(MensSignals *s, uint8_t bus, unsigned pattern)
+{
+    bool match = true;
+    for (unsigned mask = 1; mask <= 128; mask <<= 1) {
+        bool bit = (bus & mask) != 0;
+        match = mens_both(s, match, (pattern & mask) ? bit : mens_invert(s, bit));
+    }
+    return match;
+}
+
+static inline bool mens_choose(MensSignals *s, bool select, bool a, bool b)
+{
+    bool left = mens_gate(s, select, a);
+    return mens_gate(s, left, mens_gate(s, mens_invert(s, select), b));
+}
+
+static inline uint8_t mens_bus_select(MensSignals *s, bool select, uint8_t a, uint8_t b)
+{
+    uint8_t result = 0;
+    for (unsigned mask = 1; mask <= 128; mask <<= 1)
+        if (mens_choose(s, select, (a & mask) != 0, (b & mask) != 0))
+            result |= (uint8_t)mask;
+    return result;
+}
+
+// 2を足すので第1ビットから繰り上げる。分岐先だけは8ビット。
+static inline size_t mens_next_address(MensSignals *s, size_t pc, bool done)
+{
+    size_t result = 0;
+    bool carry = true;
+    for (size_t mask = 1; mask; mask <<= 1) {
+        bool old = (pc & mask) != 0, sum = old;
+        if (mask != 1) {
+            bool pair = mens_gate(s, old, carry);
+            bool left = mens_gate(s, old, pair);
+            sum = mens_gate(s, left, mens_gate(s, carry, pair));
+            carry = mens_invert(s, pair);
+        }
+        bool target = mens_choose(s, s->take, (s->operand.value & mask) != 0, sum);
+        if (mens_choose(s, done, target, old))
+            result |= mask;
+    }
+    return result;
+}
+
+static inline bool mens_step(Mens *m, MensSignals *s)
+{
+    *s = (MensSignals){0};
+    size_t pc = m->address;
+    bool available = m->memory && pc < m->size && m->size - pc >= 2;
+    s->fetch = mens_both(s, available, mens_invert(s, m->halted));
+    // 配列は読み取り専用の命令ポート。停止後は参照しない。
+    s->opcode = memoria_step(0, s->fetch ? m->memory[pc] : 0, s->fetch);
+    s->operand = memoria_step(0, s->fetch ? m->memory[pc + 1] : 0, s->fetch);
+    uint8_t value = s->operand.value;
+    bool *d = s->decode;
+    bool known = false;
+    for (unsigned i = 1; i <= 9; ++i) {
+        d[i] = mens_both(s, s->fetch, mens_matches(s, s->opcode.value, i));
+        known = mens_either(s, known, d[i]);
+    }
+    bool unknown = mens_both(s, s->fetch, mens_invert(s, known));
+    s->zero = mens_matches(s, m->reg, 0);
+    bool plain = mens_matches(s, value, 0);
+    bool aligned = mens_invert(s, (value & 1u) != 0);
+    bool valid = mens_both(s, aligned, (size_t)value + 2 <= m->size);
+    bool branch = mens_both(s, valid, mens_either(s, d[7], d[8]));
+    s->take = mens_both(s, branch, mens_either(s, d[8], mens_both(s, d[7], s->zero)));
+    s->store = mens_both(s, d[9], m->work && value < m->work_size);
+    bool halt = mens_both(s, plain, d[4]);
+    bool input = mens_both(s, plain, d[5]);
+    s->read = mens_both(s, input, m->input_ready);
+    bool wait = mens_both(s, input, mens_invert(s, m->input_ready));
+    bool decimal = mens_both(s, plain, d[3]);
+    bool raw = mens_both(s, plain, d[6]);
+    bool sent = false;
+    if (m->output && (decimal || raw)) {
+        int status = decimal ? fprintf(m->output, "%u", (unsigned)m->reg)
+                             : fputc(m->reg, m->output);
+        sent = status >= 0 && fflush(m->output) == 0;
+    }
+    s->display = mens_both(s, decimal, sent);
+    s->emit = mens_both(s, raw, sent);
+    if (unknown && m->errors) {
+        fprintf(m->errors, "番地%zu: 未知の命令 %02X\n", pc, (unsigned)s->opcode.value);
+        fflush(m->errors);
+    }
+
+    s->add = mens_add(m->reg, value);
+    uint8_t data = mens_bus_select(s, d[2], s->add.sum, value);
+    data = mens_bus_select(s, s->read, m->input, data);
+    s->write = mens_either(s, s->read, mens_either(s, d[1], d[2]));
+    s->acc = memoria_step(m->reg, data, s->write);
+    bool done = mens_either(s, s->write, branch);
+    done = mens_either(s, done, mens_either(s, s->store, halt));
+    done = mens_either(s, done, mens_either(s, s->display, s->emit));
+    m->address = mens_next_address(s, pc, done);
+    m->waiting = mens_choose(s, input, wait, m->waiting);
+    m->input_ready = mens_both(s, m->input_ready, mens_invert(s, s->read));
+    m->halted = mens_either(s, m->halted, mens_either(s, unknown, halt));
+    s->cells = !m->work ? 0 : m->work_size < 256 ? m->work_size : 256;
+    for (unsigned i = 0; i < s->cells; ++i) {
+        s->select[i] = mens_both(s, s->store, mens_matches(s, value, i));
+        s->work[i] = memoria_step(m->work[i], m->reg, s->select[i]);
+        if (s->select[i])
+            m->work[i] = s->work[i].value;
+    }
+    m->reg = s->acc.value;
+    return done;
+}
+
+#endif
