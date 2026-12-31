@@ -2,7 +2,9 @@
 
 struct imago imago_load(const uint8_t *memory, size_t size)
 {
-    return (struct imago){.memory = memory, .size = size, .output = stdout};
+    return (struct imago){
+        .memory = memory, .size = size, .output = stdout, .errors = stderr,
+    };
 }
 
 void imago_reset(struct imago *machine)
@@ -55,6 +57,12 @@ bool imago_step(struct imago *machine, struct imago_trace *trace)
         machine->halted = true;
         break;
     default:
+        machine->halted = true;
+        if (machine->errors) {
+            fprintf(machine->errors, "番地%zu: 未知の命令 %02X\n",
+                    machine->address, (unsigned)ins.opcode);
+            fflush(machine->errors);
+        }
         return false;
     }
 
