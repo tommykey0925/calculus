@@ -47,6 +47,13 @@ gcc -std=c17 imago/imago.c interpres/interpres.c interpres/test_interpres.c -o t
 ./test_interpres
 ```
 
+[加算式](docs/specifications/lingua.md#加算式から同じ4命令を作る)からも同じ4命令を作れる。次のテストは `2+3` や `255+1` を変換し、手書き版と生成版をそれぞれ Imago で実行して、機械語、出力、停止位置を比べる。
+
+```sh
+gcc -std=c17 imago/imago.c interpres/interpres.c interpres/test_compile.c -o test_compile
+./test_compile
+```
+
 ## なぜラテン語なのか
 
 古代ローマでは、小石を使って計算した。ラテン語の *calculus* は、その「小石」と「計算」の両方を意味する。

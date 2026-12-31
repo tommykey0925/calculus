@@ -25,6 +25,12 @@ jobs:
             -fsanitize=address,undefined -fno-sanitize-recover=all -g \
             imago/imago.c interpres/interpres.c interpres/test_interpres.c -o "$RUNNER_TEMP/test_interpres"
           timeout 10 "$RUNNER_TEMP/test_interpres"
+      - name: Compare compiled and handwritten additions in Imago
+        run: |
+          gcc -std=c17 -Wall -Wextra -Wpedantic -Wconversion -Werror -fanalyzer \
+            -fsanitize=address,undefined -fno-sanitize-recover=all -g \
+            imago/imago.c interpres/interpres.c interpres/test_compile.c -o "$RUNNER_TEMP/test_compile"
+          timeout 10 "$RUNNER_TEMP/test_compile"
       - name: Check the first program and its final state
         run: |
           gcc -std=c17 -Wall -Wextra -Wpedantic -Wconversion -Werror -fanalyzer \

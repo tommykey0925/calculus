@@ -8,4 +8,7 @@
 size_t interpres_assemble(const char *source, size_t length,
                           uint8_t *program, size_t capacity);
 
+size_t interpres_compile(const char *source, size_t length,
+                         uint8_t *program, size_t capacity);
+
 #endif
