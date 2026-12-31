@@ -54,6 +54,15 @@ gcc -std=c17 imago/imago.c interpres/interpres.c interpres/test_compile.c -o tes
 ./test_compile
 ```
 
+## Testa に版を尋ねる
+
+[最初の Testa](docs/specifications/testa.md) は `V` に `1`、それ以外に `?` を返す。次のテストで分岐先と応答を確認できる。
+
+```sh
+gcc -std=c17 imago/imago.c interpres/interpres.c testa/test_testa.c -o test_testa
+./test_testa
+```
+
 ## なぜラテン語なのか
 
 古代ローマでは、小石を使って計算した。ラテン語の *calculus* は、その「小石」と「計算」の両方を意味する。

@@ -43,6 +43,12 @@ jobs:
             -fsanitize=address,undefined -fno-sanitize-recover=all -g \
             imago/imago.c interpres/interpres.c nucleus/test_boot.c -o "$RUNNER_TEMP/test_boot"
           timeout 10 "$RUNNER_TEMP/test_boot"
+      - name: Check Testa replies and return to input
+        run: |
+          gcc -std=c17 -Wall -Wextra -Wpedantic -Wconversion -Werror -fanalyzer \
+            -fsanitize=address,undefined -fno-sanitize-recover=all -g \
+            imago/imago.c interpres/interpres.c testa/test_testa.c -o "$RUNNER_TEMP/test_testa"
+          timeout 10 "$RUNNER_TEMP/test_testa"
       - name: Check the first program and its final state
         run: |
           gcc -std=c17 -Wall -Wextra -Wpedantic -Wconversion -Werror -fanalyzer \
