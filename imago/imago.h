@@ -18,6 +18,9 @@ struct imago {
     bool waiting;
     bool input_ready;
     uint8_t input;
+    /* 命令列とは別に、呼び出し側が保持する作業メモリ。 */
+    uint8_t *work;
+    size_t work_size;
 };
 
 struct instruction {

@@ -87,6 +87,12 @@ bool imago_step(struct imago *machine, struct imago_trace *trace)
             next = ins.value;
         }
         break;
+    case 0x09:
+        if (!machine->work || ins.value >= machine->work_size) {
+            return false;
+        }
+        machine->work[ins.value] = result;
+        break;
     default:
         machine->halted = true;
         if (machine->errors) {
