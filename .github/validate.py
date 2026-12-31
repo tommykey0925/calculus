@@ -8,7 +8,8 @@ for name in filter(None, files):
                     '.github/codex_gate.py', '.github/test_codex_gate.py',
                     'imago/imago.h', 'imago/imago.c', 'imago/demo.c',
                     'imago/test_imago.c', 'interpres/interpres.h',
-                    'interpres/interpres.c', 'interpres/test_interpres.c'} and not name.endswith('.md'):
+                    'interpres/interpres.c', 'interpres/test_interpres.c',
+                    'interpres/test_compile.c'} and not name.endswith('.md'):
         raise SystemExit(f'追加するファイルに対応した検査が必要です: {name}')
     if Path(name).is_symlink() or not Path(name).read_text().strip():
         raise SystemExit(f'無効なファイル: {name}')
