@@ -49,6 +49,28 @@ jobs:
             -fsanitize=address,undefined -fno-sanitize-recover=all -g \
             imago/imago.c interpres/interpres.c testa/test_testa.c -o "$RUNNER_TEMP/test_testa"
           timeout 10 "$RUNNER_TEMP/test_testa"
+      - name: Boot Anima and check successive replies in Imago
+        run: |
+          gcc -std=c17 -Wall -Wextra -Wpedantic -Wconversion -Werror -fanalyzer \
+            -fsanitize=address,undefined -fno-sanitize-recover=all -g \
+            imago/imago.c interpres/interpres.c anima/main.c -o "$RUNNER_TEMP/run-anima"
+          cd "$RUNNER_TEMP"
+          printf VX | timeout 10 ./run-anima >reply 2>boot
+          printf '1?' | cmp - reply
+          grep -E '^(08 0A: 番地8→|入力待ち|05 |06 )' boot >events
+          diff -u - events <<'EXPECTED'
+          08 0A: 番地8→10 レジスタ0→0
+          入力待ち 番地10 レジスタ0
+          05 00: 番地10→12 レジスタ0→86
+          06 00: 番地22→24 レジスタ49→49
+          入力待ち 番地10 レジスタ49
+          05 00: 番地10→12 レジスタ49→88
+          06 00: 番地22→24 レジスタ63→63
+          入力待ち 番地10 レジスタ63
+          EXPECTED
+          timeout 10 ./run-anima </dev/null >reply 2>boot
+          test ! -s reply
+          tail -n 1 boot | grep -Fx '入力待ち 番地10 レジスタ0'
       - name: Check the first program and its final state
         run: |
           gcc -std=c17 -Wall -Wextra -Wpedantic -Wconversion -Werror -fanalyzer \

@@ -63,6 +63,19 @@ gcc -std=c17 imago/imago.c interpres/interpres.c testa/test_testa.c -o test_test
 ./test_testa
 ```
 
+## Imago で Anima を起動する
+
+新しいディレクトリで [Anima](anima/main.c) を起動し、改行なしで `V` と `X` を送る。
+
+```sh
+d=$(mktemp -d) && git archive HEAD | tar -x -C "$d" && (
+    cd "$d" && gcc -std=c17 imago/imago.c interpres/interpres.c anima/main.c -o run-anima &&
+    printf VX | ./run-anima 2>boot && printf '\n' && cat boot
+)
+```
+
+最初の行の `1?` が応答。続く記録には、[Nucleus の初期化](docs/specifications/mens.md#anima-の起動)から、Testa が番地10で入力を待ち、1バイト返して同じ番地に戻るまでが残る。
+
 ## なぜラテン語なのか
 
 古代ローマでは、小石を使って計算した。ラテン語の *calculus* は、その「小石」と「計算」の両方を意味する。
