@@ -13,6 +13,7 @@ struct imago {
     uint8_t reg;
     FILE *output;
     bool halted;
+    FILE *errors;
 };
 
 struct instruction {

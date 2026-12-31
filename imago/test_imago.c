@@ -2,6 +2,7 @@
 
 #include <assert.h>
 #include <stdio.h>
+#include <string.h>
 
 static const uint8_t program[] = {0x01, 0x02, 0x02, 0x03, 0x03, 0x00, 0x04, 0x00};
 
@@ -42,26 +43,35 @@ static void check_step(struct imago *machine, size_t next, uint8_t result)
            trace.reg, trace.next_reg);
 }
 
-static void test_steps(void)
+static void test_sum(uint8_t addend, uint8_t sum, const char *expected)
 {
-    struct imago machine = imago_load(program, sizeof program);
+    uint8_t bytes[sizeof program];
+    memcpy(bytes, program, sizeof bytes);
+    bytes[3] = addend;
+    struct imago machine = imago_load(bytes, sizeof bytes);
     FILE *output = tmpfile();
     assert(output);
     machine.output = output;
     check_step(&machine, 2, 2);
-    check_step(&machine, 4, 5);
+    check_step(&machine, 4, sum);
     assert(ftell(output) == 0);
-    check_step(&machine, 6, 5);
-    assert(ftell(output) == 1);
-    check_step(&machine, 8, 5);
+    check_step(&machine, 6, sum);
+    assert(ftell(output) == (long)strlen(expected));
+    check_step(&machine, 8, sum);
     assert(!imago_step(&machine, NULL));
-    assert(machine.address == 8 && machine.reg == 5 && machine.halted);
+    assert(machine.address == 8 && machine.reg == sum && machine.halted);
     rewind(output);
-    assert(fgetc(output) == '5' && fgetc(output) == EOF && feof(output));
+    char text[4];
+    assert(fgets(text, sizeof text, output) && strcmp(text, expected) == 0);
+    assert(fgetc(output) == EOF && feof(output));
+    printf("2+%u: 表示=%s 停止=%d\n", addend, text, machine.halted);
     fclose(output);
+}
 
+static void test_steps(void)
+{
     const uint8_t overflow[] = {0x01, 0xFF, 0x02, 0x01, 0x02, 0x07, 0x01, 0x00};
-    machine = imago_load(overflow, sizeof overflow);
+    struct imago machine = imago_load(overflow, sizeof overflow);
     check_step(&machine, 2, 255);
     check_step(&machine, 4, 0);
     check_step(&machine, 6, 7);
@@ -99,6 +109,38 @@ static void test_halt_before_end(void)
     fclose(output);
 }
 
+static void test_unknown(void)
+{
+    const uint8_t bytes[] = {1, 7, 0, 0, 3, 0};
+    struct imago machine = imago_load(bytes, sizeof bytes);
+    FILE *output = tmpfile();
+    FILE *errors = tmpfile();
+    assert(output && errors);
+    machine.output = output;
+    machine.errors = errors;
+    check_step(&machine, 2, 7);
+    struct imago_trace trace = {.next_address = 42};
+    assert(!imago_step(&machine, &trace));
+    printf("番地=%zu レジスタ=%u 停止=%d エラー=%ldバイト\n",
+           machine.address, machine.reg, machine.halted, ftell(errors));
+    assert(machine.halted && machine.address == 2 && machine.reg == 7);
+    assert(trace.next_address == 42);
+    struct instruction ins;
+    assert(!imago_fetch(&machine, &ins) && !imago_step(&machine, NULL));
+    assert(ftell(output) == 0);
+    rewind(errors);
+    char message[128];
+    assert(fgets(message, sizeof message, errors));
+    assert(strcmp(message, "番地2: 未知の命令 00\n") == 0);
+    assert(fgetc(errors) == EOF && feof(errors));
+    fputs(message, stdout);
+    imago_reset(&machine);
+    assert(!machine.halted && machine.errors == errors);
+    assert(imago_step(&machine, NULL) && machine.reg == 7);
+    fclose(errors);
+    fclose(output);
+}
+
 int main(void)
 {
     struct imago machine = imago_load(program, sizeof program);
@@ -121,7 +163,10 @@ int main(void)
     printf("初期化後: 番地=%zu レジスタ=%u 命令=%02X 値=%02X\n",
            machine.address, machine.reg, ins.opcode, ins.value);
     test_bounds();
+    test_sum(3, 5, "5");
+    test_sum(8, 10, "10");
     test_steps();
     test_halt_before_end();
+    test_unknown();
     return 0;
 }
