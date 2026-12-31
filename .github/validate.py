@@ -11,7 +11,7 @@ for name in filter(None, files):
                     'interpres/interpres.c', 'interpres/test_interpres.c',
                     'interpres/test_compile.c', 'interpres/test_io.c',
                     'nucleus/nucleus.h', 'nucleus/test_boot.c',
-                    'testa/testa.h', 'testa/test_testa.c'} and not name.endswith('.md'):
+                    'testa/testa.h', 'testa/test_testa.c', 'anima/main.c'} and not name.endswith('.md'):
         raise SystemExit(f'追加するファイルに対応した検査が必要です: {name}')
     if Path(name).is_symlink() or not Path(name).read_text().strip():
         raise SystemExit(f'無効なファイル: {name}')
