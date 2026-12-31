@@ -7,6 +7,7 @@ for name in filter(None, files):
     if name not in {'.github/validate.py', '.github/workflows/ci.yml',
                     '.github/codex_gate.py', '.github/test_codex_gate.py',
                     'nexus/nexus.h', 'nexus/test_nexus.c',
+                    'nexus/byte.h', 'nexus/test_byte.c',
                     'imago/imago.h', 'imago/imago.c', 'imago/demo.c',
                     'imago/test_imago.c', 'interpres/interpres.h',
                     'interpres/interpres.c', 'interpres/test_interpres.c',
