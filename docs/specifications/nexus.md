@@ -100,6 +100,14 @@ gcc -std=c17 nexus/test_mens.c imago/imago.c -o test_mens && ./test_mens
 
 ## Anima を起動する
 
+[仮想フラッシュ](../../nexus/flash.h)の `MensFlash` は命令専用の配列 `cells` と長さ `size` 以外をゼロ初期化する。配列は電源断をまたいで保持し、元の命令列や作業領域と重ねない。
+
+- `flash_power_on` は電源断からだけ給電できる。`FLASH_PROGRAM` では `flash_erase` が全ビットを1にする。初回消去後、`flash_program` は同じ長さの命令列を書き込む。0から1に戻すビットがあれば全体を拒否する。
+- `flash_power_off` は接続中の作業領域をゼロで上書きし、`cpu` を初期化して命令を切り離す。`cells` と初回消去済みの印は残す。
+- `FLASH_RUN` では初回消去済みの `cells` を `cpu.memory` に直結し、消去と書き込みを拒否する。作業領域と出力先をつなぎ、従来どおり偶数番地から16ビットを同時に読む。
+
+[保持のモデル](../decisions/nexus.md#命令を仮想フラッシュに残す)は同じプロセス内の仮想電源断に限る。ゲート数には行選択と取り込みを含め、保持素子、消去、書き込み、電源操作は含めない。
+
 [仮想回路版](../../nexus/anima.c)も [Imago 版](../../anima/main.c)も `NUCLEUS_BOOT TESTA_LOOP` を Interpres で変換する。新しく展開したリポジトリのルートで次を実行する。
 
 ```sh

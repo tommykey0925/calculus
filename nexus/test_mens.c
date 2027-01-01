@@ -1,4 +1,4 @@
-#include "mens.h"
+#include "flash.h"
 #include "../imago/imago.h"
 #include <assert.h>
 #include <string.h>
@@ -623,8 +623,77 @@ static void check_scribe(void)
     assert(output.value == 51);
 }
 
+static void check_flash(void)
+{
+    // Nucleus と Testa。通常起動では同じ命令列を Interpres で変換する。
+    uint8_t source[] = {9,0, 9,1, 9,2, 9,3, 8,10, 5,0, 2,170, 7,20,
+                        1,63, 8,22, 1,49, 6,0, 8,10};
+    uint8_t cells[sizeof source] = {0}, work[4] = {1,2,3,4};
+    MensFlash f = {.cells=cells, .size=sizeof cells};
+    Mens *m = &f.cpu;
+    MensSignals s;
+    assert(!flash_erase(&f) && !flash_program(&f, source, sizeof source));
+    assert(!flash_power_on(&f, FLASH_RUN));
+    assert(flash_power_on(&f, FLASH_PROGRAM));
+    assert(!flash_program(&f, source, sizeof source));
+    assert(flash_erase(&f));
+    assert(!flash_program(&f, source, sizeof source - 1));
+    assert(flash_program(&f, source, sizeof source));
+    memset(source, 0, sizeof source);
+    flash_power_off(&f);
+    assert(!m->memory && !mens_step(m, &s) && !s.fetch);
+    assert(flash_power_on(&f, FLASH_RUN));
+    m->work = work;
+    m->work_size = sizeof work;
+    m->reg = 42;
+    assert(mens_step(m, &s) && work[0] == 42 && cells[0] == 9);
+    assert(!flash_power_on(&f, FLASH_PROGRAM) && !flash_erase(&f));
+    assert(!flash_program(&f, source, sizeof source));
+    m->input_ready = true;
+    flash_power_off(&f);
+    assert(!m->memory && !m->work && !m->address && !m->reg && !m->input_ready);
+    assert(!work[0] && !work[1] && !work[2] && !work[3]);
+    assert(flash_power_on(&f, FLASH_RUN));
+    m->address = 11;
+    assert(!mens_step(m, &s) && !s.fetch && m->address == 11);
+    m->address = 0;
+    m->work = work;
+    m->work_size = sizeof work;
+    m->output = tmpfile();
+    assert(m->output);
+    const char input[] = "VX";
+    size_t n = 0;
+    for (unsigned i = 0; i < 21; ++i) {
+        if (mens_step(m, &s))
+            continue;
+        assert(s.fetch && s.row == 5 && s.opcode.value == 5 && !s.operand.value);
+        assert(m->waiting && m->address == 10 && !m->input_ready);
+        if (n == 2)
+            break;
+        m->input = (uint8_t)input[n++];
+        m->input_ready = true;
+    }
+    assert(n == 2 && m->waiting && !m->input_ready && m->address == 10);
+    rewind(m->output);
+    int v = fgetc(m->output), x = fgetc(m->output);
+    assert(v == '1' && x == '?' && fgetc(m->output) == EOF);
+    fclose(m->output);
+    printf("flash size=%zu source=%02X %02X restart=%02X %02X VX=%c%c wait=%zu\n",
+           f.size, (unsigned)source[10], (unsigned)source[11],
+           (unsigned)s.opcode.value, (unsigned)s.operand.value, v, x, m->address);
+    flash_power_off(&f);
+    assert(flash_power_on(&f, FLASH_PROGRAM));
+    source[10] = 7;
+    assert(!flash_program(&f, source, sizeof source) && cells[0] == 9 && cells[10] == 5);
+    assert(flash_erase(&f) && cells[10] == 255);
+    assert(flash_program(&f, source, sizeof source) && cells[10] == 7);
+    source[10] = 3;
+    assert(flash_program(&f, source, sizeof source) && cells[10] == 3);
+}
+
 int main(void)
 {
+    check_flash();
     check_scribe();
     check_stop_feedback(4);
     check_stop_feedback(0);
