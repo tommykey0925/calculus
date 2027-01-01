@@ -17,7 +17,7 @@ typedef struct {
 
 typedef struct {
     // 固定部、番地の各桁、作業メモリの各番地の順に上限を確保する。
-    NexusGate gates[512 + 16 * sizeof(size_t) * 8 + 26 * 256];
+    NexusGate gates[512 + 16 * sizeof(size_t) * 8 + 18 * 256];
     size_t count, cells;
     bool fetch, decode[10], zero, take, read, write, display, emit, store;
     MemoriaStep opcode, operand;
@@ -55,15 +55,24 @@ static inline bool mens_either(MensSignals *s, bool a, bool b)
     return mens_gate(s, left, mens_invert(s, b));
 }
 
-// pattern は固定配線。0の桁だけ反転してから全桁の論理積を取る。
-static inline bool mens_matches(MensSignals *s, uint8_t bus, unsigned pattern)
+// pattern は固定配線。各桁でラッチの正出力か反転出力を使う。
+static inline bool mens_matches(MensSignals *s, const MemoriaStep *bus, unsigned pattern)
 {
     bool match = true;
-    for (unsigned mask = 1; mask <= 128; mask <<= 1) {
-        bool bit = (bus & mask) != 0;
-        match = mens_both(s, match, (pattern & mask) ? bit : mens_invert(s, bit));
+    for (unsigned i = 0; i < 8; ++i) {
+        const MemoriaCell *bit = &bus->bits[i];
+        match = mens_both(s, match, (pattern & (1u << i)) ? bit->q.out : bit->not_q.out);
     }
     return match;
+}
+
+// 命令実行前のレジスタ値にはラッチの反転出力がない。
+static inline bool mens_zero(MensSignals *s, uint8_t reg)
+{
+    bool zero = true;
+    for (unsigned mask = 1; mask <= 128; mask <<= 1)
+        zero = mens_both(s, zero, mens_invert(s, (reg & mask) != 0));
+    return zero;
 }
 
 typedef struct {
@@ -128,13 +137,13 @@ static inline bool mens_step(Mens *m, MensSignals *s)
     bool *d = s->decode;
     bool known = false;
     for (unsigned i = 1; i <= 9; ++i) {
-        d[i] = mens_both(s, s->fetch, mens_matches(s, s->opcode.value, i));
+        d[i] = mens_both(s, s->fetch, mens_matches(s, &s->opcode, i));
         known = mens_either(s, known, d[i]);
     }
     bool unknown = mens_both(s, s->fetch, mens_invert(s, known));
-    s->zero = mens_matches(s, m->reg, 0);
-    bool plain = mens_matches(s, value, 0);
-    bool aligned = mens_invert(s, (value & 1u) != 0);
+    s->zero = mens_zero(s, m->reg);
+    bool plain = mens_matches(s, &s->operand, 0);
+    bool aligned = s->operand.bits[0].not_q.out;
     bool valid = mens_both(s, aligned, (size_t)value + 2 <= m->size);
     bool branch = mens_both(s, valid, mens_either(s, d[7], d[8]));
     s->take = mens_both(s, branch, mens_either(s, d[8], mens_both(s, d[7], s->zero)));
@@ -172,7 +181,7 @@ static inline bool mens_step(Mens *m, MensSignals *s)
     m->halted = mens_either(s, m->halted, mens_either(s, unknown, halt));
     s->cells = !m->work ? 0 : m->work_size < 256 ? m->work_size : 256;
     for (unsigned i = 0; i < s->cells; ++i) {
-        s->select[i] = mens_both(s, s->store, mens_matches(s, value, i));
+        s->select[i] = mens_both(s, s->store, mens_matches(s, &s->operand, i));
         s->work[i] = memoria_step(m->work[i], m->reg, s->select[i]);
         if (s->select[i])
             m->work[i] = s->work[i].value;
