@@ -101,7 +101,7 @@ jobs:
             printf '%s' "$input" | timeout 10 ./gate-anima >actual 2>trace
             cmp reference actual
             grep -v '^回路 ' trace | diff -u expected -
-            test "$(grep -c '^回路 gates=1674 ' trace)" = "$(wc -l <expected)"
+            test "$(grep -c '^回路 gates=2059 ' trace)" = "$(wc -l <expected)"
             grep ' store=1 ' trace | cut -d' ' -f4 >store
             diff -u - store <<'EXPECTED'
           work=00223344

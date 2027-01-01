@@ -17,9 +17,10 @@ typedef struct {
 
 typedef struct {
     // 固定部、番地の各桁、作業メモリの各番地の順に上限を確保する。
-    NexusGate gates[512 + 16 * sizeof(size_t) * 8 + 18 * 256];
+    NexusGate gates[512 + 18 * sizeof(size_t) * 8 + 18 * 256];
     size_t count, cells;
     size_t opcode_address, operand_address, sequential;
+    bool no_wrap, below_size;
     bool fetch, decode[10], zero, take, read, write, display, emit, store;
     MemoriaStep opcode, operand;
     MemoriaCell waiting, input_ready, halted;
@@ -105,7 +106,7 @@ static inline uint8_t mens_bus_select(MensSignals *s, bool select, uint8_t a, ui
 }
 
 // 上位桁は、奇数開始のときだけ順次番地と同じ繰り上がりを使う。
-static inline void mens_fetch_addresses(MensSignals *s, size_t pc)
+static inline bool mens_fetch_addresses(MensSignals *s, size_t pc)
 {
     MensSelect odd = mens_select_lines(s, (pc & 1) != 0);
     s->opcode_address = pc;
@@ -123,6 +124,22 @@ static inline void mens_fetch_addresses(MensSignals *s, size_t pc)
         if (mens_choose(s, odd, sum, old))
             s->operand_address |= mask;
     }
+    return carry;
+}
+
+// 値の番地から命令列の長さを引く。差は作らず、借りだけを上位へ渡す。
+static inline bool mens_below_size(MensSignals *s, size_t size)
+{
+    // 値の番地の最下位を反転すると開始番地の最下位に戻る。
+    bool borrow = mens_both(s, (s->opcode_address & 1) != 0, (size & 1) != 0);
+    for (size_t mask = 2; mask; mask <<= 1) {
+        bool a = (s->operand_address & mask) != 0;
+        bool b = (size & mask) != 0;
+        bool generate_n = mens_gate(s, mens_invert(s, a), b);
+        bool propagate = mens_gate(s, a, mens_invert(s, b));
+        borrow = mens_gate(s, generate_n, mens_gate(s, propagate, borrow));
+    }
+    return borrow;
 }
 
 static inline size_t mens_next_address(MensSignals *s, bool done)
@@ -149,12 +166,16 @@ static inline bool mens_step(Mens *m, MensSignals *s)
 {
     *s = (MensSignals){0};
     size_t pc = m->address;
-    bool available = m->memory && pc < m->size && m->size - pc >= 2;
-    s->fetch = mens_both(s, available, mens_invert(s, m->halted));
-    mens_fetch_addresses(s, pc);
-    // 配列は読み取り専用の命令ポート。停止後は参照しない。
-    s->opcode = memoria_step(0, s->fetch ? m->memory[s->opcode_address] : 0, s->fetch);
-    s->operand = memoria_step(0, s->fetch ? m->memory[s->operand_address] : 0, s->fetch);
+    bool active = mens_both(s, m->memory != NULL, mens_invert(s, m->halted));
+    bool carry = mens_fetch_addresses(s, pc);
+    s->no_wrap = mens_gate(s, (pc & 1) != 0, carry);
+    s->below_size = mens_below_size(s, m->size);
+    s->fetch = mens_both(s, active, mens_both(s, s->no_wrap, s->below_size));
+    // 回路の許可とは別に、Cで両ポートの実際の添字を保護する。
+    bool load = s->fetch && m->memory && s->opcode_address < m->size &&
+                s->operand_address < m->size;
+    s->opcode = memoria_step(0, load ? m->memory[s->opcode_address] : 0, load);
+    s->operand = memoria_step(0, load ? m->memory[s->operand_address] : 0, load);
     uint8_t value = s->operand.value;
     bool *d = s->decode;
     bool known = false;
