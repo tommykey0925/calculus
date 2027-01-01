@@ -30,7 +30,7 @@ typedef struct {
     NexusGate clock_n, load_n, load;
     MemoriaStep input_stage[sizeof(size_t)], address[sizeof(size_t)];
     MemoriaStep acc_front, acc;
-    MensFlag waiting, input_ready;
+    MensFlag waiting, input_ready, halted;
     size_t front, output;
 } MensPhase;
 
@@ -52,7 +52,7 @@ typedef struct {
     size_t count, cells, work_start;
     size_t opcode_address, operand_address, sequential;
     bool aligned, below_size, target_valid;
-    bool fetch, decode[10], zero, take, read, write, display, emit, store;
+    bool fetch, halt_request, decode[10], zero, take, read, write, display, emit, store;
     MemoriaStep opcode, operand;
     MemoriaCell waiting, input_ready, halted;
     MensAddition add;
@@ -64,7 +64,7 @@ typedef struct {
 static inline size_t mens_gates(const MensSignals *s)
 {
     size_t choices = s->rows ? s->rows - 1 : 0;
-    return s->levels + 48 * choices + s->count + 3 + 72 + 5 * 4
+    return s->levels + 48 * choices + s->count + 3 + 72 + 6 * 4
            + 32 * (4 + 2 * sizeof(size_t) + s->cells);
 }
 
@@ -319,15 +319,27 @@ static inline void mens_instruction(MensSignals *s, const Mens *m)
     mens_latch_instruction(s, word, load);
 }
 
+static inline bool mens_fetch_enable(MensSignals *s, const Mens *m, bool size_n[])
+{
+    bool running = mens_invert(s, m->halted);
+    bool active = mens_both(s, m->memory != NULL, running);
+    mens_fetch_addresses(s, m->address);
+    s->below_size = mens_below_size(s, m->size, size_n);
+    s->fetch = mens_both(s, active, mens_both(s, s->aligned, s->below_size));
+    return running;
+}
+
+static inline bool mens_halt_next(MensSignals *s, bool running, bool request)
+{
+    return mens_gate(s, running, mens_invert(s, request));
+}
+
 static inline bool mens_step(Mens *m, MensSignals *s)
 {
     *s = (MensSignals){0};
     size_t pc = m->address;
-    bool active = mens_both(s, m->memory != NULL, mens_invert(s, m->halted));
-    mens_fetch_addresses(s, pc);
     bool size_n[sizeof(size_t) * 8];
-    s->below_size = mens_below_size(s, m->size, size_n);
-    s->fetch = mens_both(s, active, mens_both(s, s->aligned, s->below_size));
+    bool running = mens_fetch_enable(s, m, size_n);
     mens_instruction(s, m);
     uint8_t value = s->operand.value;
     bool fits = mens_target_fits(s, m->size, size_n);
@@ -342,7 +354,8 @@ static inline bool mens_step(Mens *m, MensSignals *s)
         d[i] = mens_invert(s, mens_match_n(s, &s->opcode, i, enabled, 4));
         known = mens_either(s, known, d[i]);
     }
-    bool unknown = mens_both(s, s->fetch, mens_invert(s, known));
+    bool unknown_n = mens_gate(s, s->fetch, mens_invert(s, known));
+    bool unknown = mens_invert(s, unknown_n);
     s->zero = mens_zero(s, m->reg);
     bool plain = mens_matches(s, &s->operand, 0);
     bool branch = mens_both(s, s->target_valid, mens_either(s, d[7], d[8]));
@@ -350,7 +363,9 @@ static inline bool mens_step(Mens *m, MensSignals *s)
     // Cは配列から接続できるバイト数だけを決める。命令の値とは比較しない。
     s->cells = !m->work ? 0 : m->work_size < 256 ? m->work_size : 256;
     s->store = mens_select_work(s);
-    bool halt = mens_both(s, plain, d[4]);
+    bool halt_n = mens_gate(s, plain, d[4]);
+    s->halt_request = mens_gate(s, unknown_n, halt_n);
+    bool stopped = mens_halt_next(s, running, s->halt_request);
     // 有効な LEGE の反転を待機と未読で共用する。
     bool input_n = mens_gate(s, plain, d[5]);
     MensSelect input = {mens_invert(s, input_n), input_n};
@@ -377,7 +392,7 @@ static inline bool mens_step(Mens *m, MensSignals *s)
     s->write = mens_either(s, s->read, mens_either(s, d[1], d[2]));
     data = mens_bus_select(s, s->write, data, m->reg);
     bool done = mens_either(s, s->write, branch);
-    done = mens_either(s, done, mens_either(s, s->store, halt));
+    done = mens_either(s, done, mens_gate(s, mens_invert(s, s->store), halt_n));
     done = mens_either(s, done, mens_either(s, s->display, s->emit));
     size_t next = mens_address_input(s, done);
     // 前の立ち上がりで両段が同じ値になったところから始める。
@@ -385,7 +400,10 @@ static inline bool mens_step(Mens *m, MensSignals *s)
     mens_acc_phase(&s->low, m->reg, m->reg, data);
     s->low.waiting = mens_flag_phase(&s->low, m->waiting, m->waiting, flags.wait);
     s->low.input_ready = mens_flag_phase(&s->low, m->input_ready, m->input_ready, flags.ready);
+    s->low.halted = mens_flag_phase(&s->low, m->halted, m->halted, stopped);
     s->high = mens_clock(true, s->fetch);
+    s->high.halted = mens_flag_phase(&s->high, s->low.halted.front.q.out,
+                                     s->low.halted.output.q.out, stopped);
     s->high.waiting = mens_flag_phase(&s->high, s->low.waiting.front.q.out,
                                       s->low.waiting.output.q.out, flags.wait);
     s->high.input_ready = mens_flag_phase(&s->high, s->low.input_ready.front.q.out,
@@ -394,7 +412,7 @@ static inline bool mens_step(Mens *m, MensSignals *s)
     s->acc = s->high.acc;
     mens_address_phase(&s->high, s->low.front, s->low.output, next);
     m->address = s->high.output;
-    s->halted = memoria_cell(m->halted, true, mens_either(s, unknown, halt));
+    s->halted = s->high.halted.output;
     s->waiting = s->high.waiting.output;
     s->input_ready = s->high.input_ready.output;
     m->waiting = s->waiting.q.out;
