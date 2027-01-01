@@ -733,7 +733,8 @@ static void check_flash_end(size_t index, size_t size)
     }
     assert(end.last == (next == size));
     assert(end.next == next);
-    FlashScan s = flash_scan(true, false, index, size);
+    FlashScan s = flash_scan(true, false, index, size, true);
+    check_flag_phases(&s.done_low, &s.done_high, false, next == size);
     assert(s.low.front == next && s.low.output == index);
     assert(s.high.front == next && s.high.output == next);
     assert(s.write.out == (next == size));
@@ -785,7 +786,24 @@ static void check_flash_scan(void)
             bool bad = (faults & (1u << i)) != 0;
             data[i] = bad ? 1 : 0;
             FlashTransition byte = flash_transition(cells[i], data[i]);
-            FlashScan s = flash_scan(passed, byte.needs_erase.out, i, 3);
+            FlashScan s = flash_scan(passed, byte.needs_erase.out, i, 3, true);
+            check_flag_phases(&s.done_low, &s.done_high, false, i == 2);
+            check_flash_gate(s.done, true, i != 2);
+            if (i == 2) {
+                bool active = s.done_high.output.not_q.out;
+                assert(!active);
+                // 末尾の入力を再び与えても、次の要求までは書き込まない。
+                FlashScan idle = flash_scan(true, false, i, 3, active);
+                assert(idle.done_high.output.q.out && !idle.write.out);
+                MensFlag held = mens_flag_phase(&s.high, s.done_high.front.q.out,
+                                                 s.done_high.output.q.out, false);
+                assert(held.front.q.out && held.output.q.out);
+                if (faults == 0 || faults == 2 || faults == 4)
+                    printf("flash faults=%u done=%d/%d->%d/%d write=%d repeat=%d\n",
+                           faults, s.done_low.front.q.out, s.done_low.output.q.out,
+                           s.done_high.front.q.out, s.done_high.output.q.out,
+                           s.write.out, idle.write.out);
+            }
             assert(s.low.output == i && s.high.output == i + 1);
             bool prior = (faults & ((1u << i) - 1)) == 0;
             bool valid = prior && !bad;

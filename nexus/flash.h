@@ -141,24 +141,35 @@ typedef struct {
     NexusGate safe, passed_n, passed, write_n, write;
     MensPhase low, high;
     MensFlag pass_low, pass_high;
+    NexusGate done, finish_n, finish;
+    MensFlag done_low, done_high;
 } FlashScan;
 
-static inline FlashScan flash_scan(bool prior, bool needs_erase, size_t index, size_t size)
+static inline FlashScan flash_scan(bool prior, bool needs_erase, size_t index,
+                                   size_t size, bool active)
 {
     FlashEnd end = flash_end(index, size);
     FlashScan s = {0};
     s.safe = nexus_nand(needs_erase, needs_erase);
     s.passed_n = nexus_nand(prior, s.safe.out);
     s.passed = nexus_nand(s.passed_n.out, s.passed_n.out);
-    // 立ち上がり後は両段が等しい。合否と位置には同じクロックを渡す。
+    // active は終了の後段の反転出力。最上位の一致を反転する前の線を使う。
+    bool last_n = end.upper[sizeof(size_t) * 8 - 2].match_n.out;
+    s.done = nexus_nand(active, last_n);
+    // 立ち上がり後は両段が等しい。合否、位置、終了に同じクロックを渡す。
     s.low.clock_n = nexus_nand(false, false);
     s.pass_low = mens_flag_phase(&s.low, prior, prior, s.passed.out);
+    s.done_low = mens_flag_phase(&s.low, !active, !active, s.done.out);
     mens_address_phase(&s.low, index, index, end.next);
     s.high.clock_n = nexus_nand(true, true);
     s.pass_high = mens_flag_phase(&s.high, s.pass_low.front.q.out,
                                  s.pass_low.output.q.out, s.passed.out);
     mens_address_phase(&s.high, s.low.front, s.low.output, end.next);
-    s.write_n = nexus_nand(s.passed.out, end.last);
+    s.done_high = mens_flag_phase(&s.high, s.done_low.front.q.out,
+                                 s.done_low.output.q.out, s.done.out);
+    s.finish_n = nexus_nand(active, end.last);
+    s.finish = nexus_nand(s.finish_n.out, s.finish_n.out);
+    s.write_n = nexus_nand(s.passed.out, s.finish.out);
     s.write = nexus_nand(s.write_n.out, s.write_n.out);
     return s;
 }
@@ -170,9 +181,13 @@ static inline bool flash_program(MensFlash *f, const uint8_t *source, size_t siz
         return false;
     bool write = false;
     size_t i = 0;
-    while (i < size) {
+    bool active = true;
+    while (active) {
+        if (i >= size)
+            return false;
         FlashTransition byte = flash_transition(f->cells[i], source[i]);
-        FlashScan s = flash_scan(passed, byte.needs_erase.out, i, size);
+        FlashScan s = flash_scan(passed, byte.needs_erase.out, i, size, active);
+        active = s.done_high.output.not_q.out;
         i = s.high.output;
         passed = s.pass_high.output.q.out;
         write = s.write.out;
