@@ -19,6 +19,7 @@ typedef struct {
     // 固定部、番地の各桁、作業メモリの各番地の順に上限を確保する。
     NexusGate gates[512 + 16 * sizeof(size_t) * 8 + 18 * 256];
     size_t count, cells;
+    size_t opcode_address, operand_address, sequential;
     bool fetch, decode[10], zero, take, read, write, display, emit, store;
     MemoriaStep opcode, operand;
     MemoriaCell waiting, input_ready, halted;
@@ -103,22 +104,35 @@ static inline uint8_t mens_bus_select(MensSignals *s, bool select, uint8_t a, ui
     return result;
 }
 
-// 2を足すので第1ビットから繰り上げる。分岐先だけは8ビット。
-static inline size_t mens_next_address(MensSignals *s, size_t pc, bool done)
+// 上位桁は、奇数開始のときだけ順次番地と同じ繰り上がりを使う。
+static inline void mens_fetch_addresses(MensSignals *s, size_t pc)
 {
-    size_t result = 0;
+    MensSelect odd = mens_select_lines(s, (pc & 1) != 0);
+    s->opcode_address = pc;
+    s->operand_address = odd.inverted;
+    s->sequential = odd.direct;
     bool carry = true;
+    for (size_t mask = 2; mask; mask <<= 1) {
+        bool old = (pc & mask) != 0;
+        bool pair = mens_gate(s, old, carry);
+        bool left = mens_gate(s, old, pair);
+        bool sum = mens_gate(s, left, mens_gate(s, carry, pair));
+        carry = mens_invert(s, pair);
+        if (sum)
+            s->sequential |= mask;
+        if (mens_choose(s, odd, sum, old))
+            s->operand_address |= mask;
+    }
+}
+
+static inline size_t mens_next_address(MensSignals *s, bool done)
+{
+    size_t pc = s->opcode_address;
+    size_t result = 0;
     MensSelect branch = mens_select_lines(s, s->take);
     size_t candidate = 0;
     for (size_t mask = 1; mask; mask <<= 1) {
-        bool old = (pc & mask) != 0, sum = old;
-        if (mask != 1) {
-            bool pair = mens_gate(s, old, carry);
-            bool left = mens_gate(s, old, pair);
-            sum = mens_gate(s, left, mens_gate(s, carry, pair));
-            carry = mens_invert(s, pair);
-        }
-        if (mens_choose(s, branch, (s->operand.value & mask) != 0, sum))
+        if (mens_choose(s, branch, (s->operand.value & mask) != 0, (s->sequential & mask) != 0))
             candidate |= mask;
     }
     // 全桁の候補を確定してから、命令完了時だけ番地を書き換える。
@@ -137,9 +151,10 @@ static inline bool mens_step(Mens *m, MensSignals *s)
     size_t pc = m->address;
     bool available = m->memory && pc < m->size && m->size - pc >= 2;
     s->fetch = mens_both(s, available, mens_invert(s, m->halted));
+    mens_fetch_addresses(s, pc);
     // 配列は読み取り専用の命令ポート。停止後は参照しない。
-    s->opcode = memoria_step(0, s->fetch ? m->memory[pc] : 0, s->fetch);
-    s->operand = memoria_step(0, s->fetch ? m->memory[pc + 1] : 0, s->fetch);
+    s->opcode = memoria_step(0, s->fetch ? m->memory[s->opcode_address] : 0, s->fetch);
+    s->operand = memoria_step(0, s->fetch ? m->memory[s->operand_address] : 0, s->fetch);
     uint8_t value = s->operand.value;
     bool *d = s->decode;
     bool known = false;
@@ -181,7 +196,7 @@ static inline bool mens_step(Mens *m, MensSignals *s)
     bool done = mens_either(s, s->write, branch);
     done = mens_either(s, done, mens_either(s, s->store, halt));
     done = mens_either(s, done, mens_either(s, s->display, s->emit));
-    m->address = mens_next_address(s, pc, done);
+    m->address = mens_next_address(s, done);
     // 未読を消す前の値で、同じ入力命令が待機するかを決める。
     s->waiting = memoria_cell(m->waiting, mens_invert(s, m->input_ready), input);
     s->input_ready = memoria_cell(m->input_ready, false, s->read);
