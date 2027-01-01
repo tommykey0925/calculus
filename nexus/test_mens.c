@@ -25,6 +25,9 @@ static void check_flag_phases(const MensFlag *low, const MensFlag *high, bool ol
 
 static void compare(Mens *m, struct imago *ref, bool log)
 {
+    uint8_t prior[256];
+    if (ref->work)
+        memcpy(prior, ref->work, ref->work_size < sizeof prior ? ref->work_size : sizeof prior);
     size_t pc = ref->address;
     uint8_t reg = ref->reg;
     bool fetched = !ref->halted && ref->memory && pc % 2 == 0 && pc < ref->size && ref->size - pc >= 2;
@@ -104,7 +107,7 @@ static void compare(Mens *m, struct imago *ref, bool log)
         ++levels;
     assert(s.levels == levels);
     size_t supply = levels + (rows ? rows - 1 : 0) * 48;
-    assert(mens_gates(&s) == s.count + supply + 3 + 72 + 6 * 4 + 32 * (4 + s.cells + 2 * sizeof pc));
+    assert(mens_gates(&s) == s.count + supply + 3 + 72 + 6 * 4 + 32 * (4 + 2 * s.cells + 2 * sizeof pc));
     if (pc == 254 || (log && m->waiting) || (!fetched && m->halted)) {
         const MemoriaCell *bit = &s.high.address[1].bits[0];
         printf("pc=%zu->%zu done=%d bit8 set_n=%d reset_n=%d q=%d\n",
@@ -235,10 +238,16 @@ static void compare(Mens *m, struct imago *ref, bool log)
     assert(s.acc.value == ref->reg);
     for (size_t i = 0; i < s.cells; ++i) {
         assert(s.select[i] == (s.store && i == value));
-        assert(s.work[i].value == ref->work[i]);
+        assert(s.select_n[i] == !s.select[i]);
+        assert(s.work_low[i].value == prior[i] && s.work_front[i].value == ref->work[i]);
+        assert(s.work_high_front[i].value == ref->work[i] && s.work[i].value == ref->work[i]);
         for (unsigned bit = 0; bit < 8; ++bit) {
-            assert(s.work[i].bits[bit].set_n.b == s.select[i]);
-            assert(s.work[i].bits[bit].reset_n.b == s.select[i]);
+            bool old = (prior[i] & (1u << bit)) != 0;
+            bool next = (ref->work[i] & (1u << bit)) != 0;
+            check_flag(&s.work_front[i].bits[bit], old, true, next);
+            check_flag(&s.work_low[i].bits[bit], old, false, old);
+            check_flag(&s.work_high_front[i].bits[bit], next, false, next);
+            check_flag(&s.work[i].bits[bit], old, true, next);
         }
     }
     if (done) {
@@ -459,9 +468,9 @@ static void check_decode(void)
         total[i] = mens_gates(&s);
         printf("cells=%zu gates=%zu control=%zu\n", sizes[i], total[i], s.count);
     }
-    // 各番地の一致16個と記憶32個。選択の反転を再利用し、最後の反転は不要。
+    // 各番地の一致16個、入力選択24個と記憶64個。選択の反転を再利用し、最後の反転は不要。
     for (unsigned i = 1; i < 3; ++i)
-        assert(total[i] - total[0] == sizes[i] * (16 + 32) + 2 * (sizes[i] - 1) - 1);
+        assert(total[i] - total[0] == sizes[i] * (16 + 24 + 64) + 2 * (sizes[i] - 1) - 1);
 }
 
 static void check_flags(void)
@@ -577,8 +586,37 @@ static void check_stop_feedback(uint8_t op)
     printf("stop next fetch=%d pc=%zu reg=%u\n", s.fetch, m.address, (unsigned)m.reg);
 }
 
+static void check_scribe(void)
+{
+    uint8_t code[] = {9,1}, work[] = {17,85};
+    Mens m = {.memory=code, .size=2, .work=work, .work_size=2, .reg=170};
+    MensSignals s;
+    assert(mens_step(&m, &s) && s.select[1] && work[1] == 170 && work[0] == 17);
+    assert(s.work_front[1].value == 170 && s.work_low[1].value == 85);
+    assert(s.work_low[0].value == 17 && s.work[0].value == 17);
+    // 立ち上がり前に選択を取り消した場合は、後段の旧値を選び直す。
+    MemoriaStep front, output;
+    uint8_t data = mens_choose_byte(&s, (MensSelect){false, true}, 170, s.work_low[1].value);
+    mens_byte_phase(&s.low, &front, &output, s.work_front[1].value, s.work_low[1].value, data);
+    assert(front.value == 85 && output.value == 85);
+    mens_byte_phase(&s.high, &front, &output, front.value, output.value, data);
+    uint8_t cancel = output.value;
+    // 通常の立ち上がり後、選択したまま入力を変える。
+    data = mens_choose_byte(&s, (MensSelect){s.select[1], s.select_n[1]}, 51, work[1]);
+    assert(data == 51);
+    mens_byte_phase(&s.high, &front, &output, s.work_high_front[1].value, work[1], data);
+    printf("scribe low=%u cancel=%u rise=%u held=%u\n", (unsigned)s.work_low[1].value,
+           (unsigned)cancel, (unsigned)work[1], (unsigned)output.value);
+    assert(cancel == 85 && front.value == 170 && output.value == 170);
+    mens_byte_phase(&s.low, &front, &output, front.value, output.value, data);
+    assert(front.value == 51 && output.value == 170);
+    mens_byte_phase(&s.high, &front, &output, front.value, output.value, data);
+    assert(output.value == 51);
+}
+
 int main(void)
 {
+    check_scribe();
     check_stop_feedback(4);
     check_stop_feedback(0);
     check_lege_feedback(65);
