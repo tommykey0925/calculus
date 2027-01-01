@@ -90,6 +90,46 @@ static inline FlashTransition flash_transition(uint8_t held, uint8_t requested)
     return s;
 }
 
+// 検査中の位置に1を足し、長さと下位から順に照合する。
+typedef struct {
+    NexusXor sum, difference;
+    NexusGate same, match_n, match;
+} FlashEndBit;
+
+typedef struct {
+    NexusXor low;
+    FlashEndBit upper[sizeof(size_t) * 8 - 1];
+    NexusGate carry[sizeof(size_t) * 8 - 2];
+    bool last;
+} FlashEnd;
+
+static inline FlashEnd flash_end(size_t index, size_t size)
+{
+    FlashEnd end;
+    // 最下位は必ず反転するので、元の桁が異なれば一致。桁上げは元の値。
+    bool carry = (index & 1) != 0;
+    end.low = nexus_xor(carry, (size & 1) != 0);
+    bool match = end.low.gates[3].out;
+    for (unsigned i = 1; i < sizeof(size_t) * 8; ++i) {
+        size_t mask = (size_t)1 << i;
+        FlashEndBit *bit = &end.upper[i - 1];
+        bit->sum = nexus_xor((index & mask) != 0, carry);
+        bit->difference = nexus_xor(bit->sum.gates[3].out, (size & mask) != 0);
+        bool different = bit->difference.gates[3].out;
+        bit->same = nexus_nand(different, different);
+        bit->match_n = nexus_nand(match, bit->same.out);
+        bit->match = nexus_nand(bit->match_n.out, bit->match_n.out);
+        match = bit->match.out;
+        if (i + 1 < sizeof(size_t) * 8) {
+            bool carry_n = bit->sum.gates[0].out;
+            end.carry[i - 1] = nexus_nand(carry_n, carry_n);
+            carry = end.carry[i - 1].out;
+        }
+    }
+    end.last = match;
+    return end;
+}
+
 // passed は先頭から現在のバイトまでの合否。write は末尾でのみ有効。
 typedef struct {
     NexusGate safe, passed_n, passed, write_n, write;
@@ -120,7 +160,7 @@ static inline bool flash_program(MensFlash *f, const uint8_t *source, size_t siz
     bool write = false;
     for (size_t i = 0; i < size; ++i) {
         FlashTransition byte = flash_transition(f->cells[i], source[i]);
-        FlashScan s = flash_scan(passed, byte.needs_erase.out, i + 1 == size);
+        FlashScan s = flash_scan(passed, byte.needs_erase.out, flash_end(i, size).last);
         passed = s.high.output.q.out;
         write = s.write.out;
     }

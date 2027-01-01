@@ -707,6 +707,58 @@ static void check_flash_transition(void)
     assert(memcmp(cells, data, sizeof data) == 0);
 }
 
+static void check_flash_end(size_t index, size_t size)
+{
+    FlashEnd end = flash_end(index, size);
+    size_t next = index + 1;
+    assert(end.low.gates[3].out == ((next & 1) == (size & 1)));
+    for (unsigned i = 1; i < sizeof(size_t) * 8; ++i) {
+        size_t mask = (size_t)1 << i;
+        bool carry = (index & (mask - 1)) == mask - 1;
+        bool sum = (next & mask) != 0;
+        bool different = ((next ^ size) & mask) != 0;
+        bool prior = ((next ^ size) & (mask - 1)) == 0;
+        const FlashEndBit *bit = &end.upper[i - 1];
+        check_flash_gate(bit->sum.gates[0], (index & mask) != 0, carry);
+        assert(bit->sum.gates[3].out == sum);
+        check_flash_gate(bit->difference.gates[0], sum, (size & mask) != 0);
+        assert(bit->difference.gates[3].out == different);
+        check_flash_gate(bit->same, different, different);
+        check_flash_gate(bit->match_n, prior, !different);
+        check_flash_gate(bit->match, !prior || different, !prior || different);
+        if (mask <= SIZE_MAX / 2) {
+            bool carry_n = !(carry && (index & mask));
+            check_flash_gate(end.carry[i - 1], carry_n, carry_n);
+        }
+    }
+    assert(end.last == (next == size));
+}
+
+static void check_flash_lengths(void)
+{
+    for (size_t n = 1; n; n <<= 1) {
+        check_flash_end(n - 1, n);
+        check_flash_end(n - 1, n + 1);
+        check_flash_end(0, n + 1);
+    }
+    check_flash_end(SIZE_MAX - 1, SIZE_MAX);
+    uint8_t cells[257], data[257] = {0};
+    for (size_t n = 0; n <= sizeof cells; ++n) {
+        MensFlash f = {.cells=cells, .size=n, .mode=FLASH_PROGRAM, .initialized=true};
+        memset(cells, 0xfe, sizeof cells);
+        assert(!flash_program(&f, NULL, n));
+        assert(!flash_program(&f, data, n + 1));
+        for (size_t i = 0; i < n; ++i) {
+            assert(cells[i] == 0xfe);
+            assert(flash_end(i, n).last == (i + 1 == n));
+        }
+        assert(flash_program(&f, data, n) == (n != 0));
+        assert(memcmp(cells, data, n) == 0);
+        if (n < sizeof cells)
+            assert(cells[n] == 0xfe);
+    }
+}
+
 static void check_flash_scan(void)
 {
     for (unsigned faults = 0; faults < 8; ++faults) {
@@ -717,7 +769,7 @@ static void check_flash_scan(void)
             bool bad = (faults & (1u << i)) != 0;
             data[i] = bad ? 1 : 0;
             FlashTransition byte = flash_transition(cells[i], data[i]);
-            FlashScan s = flash_scan(passed, byte.needs_erase.out, i == 2);
+            FlashScan s = flash_scan(passed, byte.needs_erase.out, flash_end(i, 3).last);
             bool prior = (faults & ((1u << i) - 1)) == 0;
             bool valid = prior && !bad;
             bool write = faults == 0 && i == 2;
@@ -745,6 +797,7 @@ static void check_flash_scan(void)
 
 static void check_flash(void)
 {
+    check_flash_lengths();
     check_flash_scan();
     check_flash_permissions();
     check_flash_transition();
