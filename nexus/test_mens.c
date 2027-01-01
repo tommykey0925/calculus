@@ -67,14 +67,17 @@ static void compare(Mens *m, struct imago *ref, bool log)
                s.waiting.set_n.b, s.input_ready.set_n.b, s.halted.set_n.b,
                s.waiting.q.out, s.input_ready.q.out, s.halted.q.out);
     assert(m->address == ref->address && m->reg == ref->reg);
+    assert(s.low.load.out == fetched && !s.high.load.out);
+    assert(s.low.front == ref->address && s.low.output == pc);
+    assert(s.high.front == ref->address && s.high.output == ref->address);
     for (size_t i = 0; i < sizeof pc * 8; ++i) {
-        const MemoriaCell *bit = &s.address[i / 8].bits[i % 8];
-        bool expected = ((ref->address >> i) & 1) != 0;
-        assert(bit->set_n.b == done && bit->reset_n.b == done);
-        assert(bit->set_n.out == !(done && expected));
-        assert(bit->reset_n.out == !(done && !expected));
-        assert(bit->q.out == expected && bit->not_q.out == !expected);
-        assert(bit->q.b == bit->not_q.out && bit->not_q.b == bit->q.out);
+        bool old = (pc >> i) & 1;
+        bool expected = (ref->address >> i) & 1;
+        size_t b = i / 8, k = i % 8;
+        check_flag(&s.low.input_stage[b].bits[k], old, true, expected);
+        check_flag(&s.low.address[b].bits[k], old, false, old);
+        check_flag(&s.high.input_stage[b].bits[k], expected, false, expected);
+        check_flag(&s.high.address[b].bits[k], old, true, expected);
     }
     size_t rows = ref->memory ? ref->size / 2 : 0;
     size_t levels = 0;
@@ -82,9 +85,9 @@ static void compare(Mens *m, struct imago *ref, bool log)
         ++levels;
     assert(s.levels == levels);
     size_t supply = levels + (rows ? rows - 1 : 0) * 48;
-    assert(mens_gates(&s) == s.count + supply + 72 + 3 * 4 + 32 * (3 + s.cells + sizeof pc));
+    assert(mens_gates(&s) == s.count + supply + 3 + 72 + 3 * 4 + 32 * (3 + s.cells + 2 * sizeof pc));
     if (pc == 254 || (log && m->waiting) || (!fetched && m->halted)) {
-        const MemoriaCell *bit = &s.address[1].bits[0];
+        const MemoriaCell *bit = &s.high.address[1].bits[0];
         printf("pc=%zu->%zu done=%d bit8 set_n=%d reset_n=%d q=%d\n",
                pc, m->address, done, bit->set_n.out, bit->reset_n.out, bit->q.out);
     }
@@ -297,7 +300,7 @@ static void check_selection(void)
         MensSignals s = {.take = take};
         s.operand.value = 42;
         mens_fetch_addresses(&s, 254);
-        size_t next = mens_next_address(&s, done);
+        size_t next = mens_address_input(&s, done);
         assert(next == (done ? (take ? 42 : 256) : 254));
         size_t address = s.count;
         s.count = 0;
@@ -305,8 +308,9 @@ static void check_selection(void)
         assert(data == (take ? 0x55 : 0xaa));
         if (!i)
             printf("address=%zu bus=%zu\n", address, s.count);
-        // 保持はラッチに任せ、選択は分岐先と順次番地の1組だけ。
-        assert(address == 1 + 5 * (width - 1) + 1 + 3 * 8 + 2 * (width - 8));
+        // 分岐先と順次番地を選び、未完了なら現在の番地を選び直す。
+        assert(address == 1 + 5 * (width - 1) + 1 + 3 * 8 + 2 * (width - 8)
+                          + 1 + 3 * width);
         assert(s.count == 1 + 3 * 8);
         assert(s.gates[0].a == take && s.gates[0].b == take);
         for (unsigned bit = 0; bit < 8; ++bit) {
@@ -337,6 +341,38 @@ static void check_instruction_hold(void)
     // 行選択の出力を固定し、両ラッチの許可だけを変える。
     uint16_t word = mens_rows(&s, code, 0, s.rows, s.levels);
     assert(s.row == 128 && word == 0x025A);
+    MensSignals feedback = first;
+    feedback.count = 0;
+    mens_fetch_addresses(&feedback, m.address);
+    MensPhase high = first.high;
+    mens_latch_instruction(&feedback, word, high.load.out);
+    size_t data_in = mens_address_input(&feedback, true);
+    mens_address_phase(&high, first.high.front, m.address, data_in);
+    size_t held = high.output;
+    printf("edge input=%04X load=%d q=%02X%02X candidate=%zu pc=%zu\n",
+           (unsigned)word, feedback.opcode.bits[0].set_n.b,
+           (unsigned)feedback.opcode.value, (unsigned)feedback.operand.value,
+           feedback.sequential, held);
+    assert(held == 256);
+    assert(high.front == 256 && data_in == 258);
+    assert(feedback.opcode.value == 1 && feedback.operand.value == 0xA5);
+    MensPhase low = mens_clock(false, feedback.fetch);
+    mens_latch_instruction(&feedback, word, low.load.out);
+    mens_address_phase(&low, high.front, high.output, data_in);
+    assert(low.front == 258 && low.output == 256);
+    assert(feedback.opcode.value == 2 && feedback.operand.value == 0x5A);
+    // 低い間に更新を取り消した場合は、次の立ち上がりでも進まない。
+    MensPhase cancelled = low, blocked = high;
+    mens_address_phase(&cancelled, low.front, low.output, mens_address_input(&feedback, false));
+    mens_address_phase(&blocked, cancelled.front, cancelled.output, data_in);
+    assert(cancelled.front == 256 && blocked.output == 256);
+
+    mens_address_phase(&high, low.front, low.output, data_in);
+    assert(high.front == 258 && high.output == 258);
+    printf("edge falling=%zu/%zu load=%d q=%02X%02X rising=%zu/%zu load=%d\n",
+           low.front, low.output, low.load.out, (unsigned)feedback.opcode.value,
+           (unsigned)feedback.operand.value, high.front, high.output, high.load.out);
+
     for (unsigned load = 0; load < 2; ++load) {
         mens_latch_instruction(&s, word, load != 0);
         printf("hold input=%04X enable=%d q=%02X%02X\n", (unsigned)word,

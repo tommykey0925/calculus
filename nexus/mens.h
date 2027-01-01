@@ -21,6 +21,22 @@ typedef struct {
     uint16_t left, right, left_n, right_n, out;
 } MensRowChoice;
 
+// 同じ番地回路をクロックの各レベルで観測した記録。
+typedef struct {
+    NexusGate clock_n, load_n, load;
+    MemoriaStep input_stage[sizeof(size_t)], address[sizeof(size_t)];
+    size_t front, output;
+} MensPhase;
+
+static inline MensPhase mens_clock(bool high, bool fetch)
+{
+    MensPhase p = {0};
+    p.clock_n = nexus_nand(high, high);
+    p.load_n = nexus_nand(fetch, p.clock_n.out);
+    p.load = nexus_nand(p.load_n.out, p.load_n.out);
+    return p;
+}
+
 typedef struct {
     size_t rows, row, levels;
     NexusGate inverted[sizeof(size_t) * 8];
@@ -34,14 +50,16 @@ typedef struct {
     MemoriaStep opcode, operand;
     MemoriaCell waiting, input_ready, halted;
     MensAddition add;
-    MemoriaStep acc, address[sizeof(size_t)], work[256];
+    MensPhase low, high;
+    MemoriaStep acc, work[256];
     bool select[256];
 } MensSignals;
 
 static inline size_t mens_gates(const MensSignals *s)
 {
     size_t choices = s->rows ? s->rows - 1 : 0;
-    return s->levels + 48 * choices + s->count + 72 + 3 * 4 + 32 * (3 + sizeof(size_t) + s->cells);
+    return s->levels + 48 * choices + s->count + 3 + 72 + 3 * 4
+           + 32 * (3 + 2 * sizeof(size_t) + s->cells);
 }
 
 static inline bool mens_gate(MensSignals *s, bool a, bool b)
@@ -191,7 +209,7 @@ static inline bool mens_target_fits(MensSignals *s, size_t size, const bool size
     return borrow;
 }
 
-static inline size_t mens_next_address(MensSignals *s, bool done)
+static inline size_t mens_address_input(MensSignals *s, bool done)
 {
     size_t pc = s->opcode_address;
     size_t result = 0;
@@ -204,14 +222,29 @@ static inline size_t mens_next_address(MensSignals *s, bool done)
                               : mens_both(s, branch.inverted, seq))
             candidate |= mask;
     }
-    // 全桁の候補を確定してから、命令完了時だけ番地を書き換える。
+    // 低い間に完了が取り消されても、前段に古い候補を残さない。
+    MensSelect update = mens_select_lines(s, done);
+    for (size_t mask = 1; mask; mask <<= 1)
+        if (mens_choose(s, update, (candidate & mask) != 0, (pc & mask) != 0))
+            result |= mask;
+    return result;
+}
+
+static inline void mens_address_phase(MensPhase *p, size_t front, size_t pc, size_t data)
+{
+    p->front = p->output = 0;
     for (size_t i = 0; i < sizeof pc; ++i) {
         size_t shift = i * 8;
-        s->address[i] = memoria_step((uint8_t)(pc >> shift),
-                                     (uint8_t)(candidate >> shift), done);
-        result |= (size_t)s->address[i].value << shift;
+        p->input_stage[i] = memoria_step((uint8_t)(front >> shift),
+                                         (uint8_t)(data >> shift), p->clock_n.out);
+        p->front |= (size_t)p->input_stage[i].value << shift;
     }
-    return result;
+    for (size_t i = 0; i < sizeof pc; ++i) {
+        size_t shift = i * 8;
+        p->address[i] = memoria_step((uint8_t)(pc >> shift), p->input_stage[i].value,
+                                     p->clock_n.a);
+        p->output |= (size_t)p->address[i].value << shift;
+    }
 }
 
 // 完全な行を下位番地側から二つずつまとめる。片側だけなら直結する。
@@ -250,7 +283,8 @@ static inline void mens_instruction(MensSignals *s, const Mens *m)
         bool right = (s->row & span) != 0;
         s->inverted[s->levels++] = nexus_nand(right, right);
     }
-    bool load = s->fetch && s->row < s->rows;
+    s->low = mens_clock(false, s->fetch);
+    bool load = s->low.load.out && s->row < s->rows;
     uint16_t word = load ? mens_rows(s, m->memory, 0, s->rows, s->levels) : 0;
     mens_latch_instruction(s, word, load);
 }
@@ -312,7 +346,12 @@ static inline bool mens_step(Mens *m, MensSignals *s)
     bool done = mens_either(s, s->write, branch);
     done = mens_either(s, done, mens_either(s, s->store, halt));
     done = mens_either(s, done, mens_either(s, s->display, s->emit));
-    m->address = mens_next_address(s, done);
+    size_t next = mens_address_input(s, done);
+    // 前の立ち上がりで両段が同じ値になったところから始める。
+    mens_address_phase(&s->low, pc, pc, next);
+    s->high = mens_clock(true, s->fetch);
+    mens_address_phase(&s->high, s->low.front, s->low.output, next);
+    m->address = s->high.output;
     // 未読を消す前の値で、同じ入力命令が待機するかを決める。
     s->waiting = memoria_cell(m->waiting, mens_invert(s, m->input_ready), input);
     s->input_ready = memoria_cell(m->input_ready, false, s->read);
