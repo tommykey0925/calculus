@@ -62,7 +62,7 @@ static void compare(Mens *m, struct imago *ref, bool log)
     }
     if (pc >= 255 && log)
         printf("ports=%zu,%zu sequential=%zu\n", s.opcode_address, s.operand_address, s.sequential);
-    struct imago_trace trace;
+    struct imago_trace trace = {42, 44, {1, 7}, 3, 7, true, true};
     assert(done == imago_step(ref, &trace));
     check_flag(&s.waiting, waiting, input, ref->waiting);
     check_flag(&s.input_ready, ready, input && ready, ref->input_ready);
@@ -102,7 +102,7 @@ static void compare(Mens *m, struct imago *ref, bool log)
         assert(!ferror(ref->output) && !ferror(m->output));
     }
     ++steps;
-    assert(s.cells == (ref->work ? ref->work_size : 0));
+    assert(s.cells == (!ref->work ? 0 : ref->work_size < 256 ? ref->work_size : 256));
     for (size_t i = 0; i < s.count; ++i) {
         NexusGate g = s.gates[i];
         assert(g.out == !(g.a && g.b));
@@ -144,6 +144,40 @@ static void compare(Mens *m, struct imago *ref, bool log)
     assert(s.take == (done && (op == 8 || (op == 7 && !reg))));
     assert(s.write == (done && (op == 1 || op == 2 || op == 5)));
     assert(s.store == (done && op == 9));
+    if (op == 9 && !done) {
+        assert(trace.address == 42 && trace.next_address == 44);
+        assert(trace.ins.opcode == 1 && trace.ins.value == 7);
+        assert(trace.reg == 3 && trace.next_reg == 7 && trace.displayed && trace.halted);
+    }
+    // 各番地で命令の一致から始め、最後の反転出力を隣同士でまとめる。
+    const NexusGate *g = s.gates + s.work_start;
+    bool any = false;
+    for (unsigned i = 0; i < s.cells; ++i) {
+        bool match = s.decode[9];
+        for (unsigned bit = 0; bit < 8; ++bit, g += 2) {
+            const MemoriaCell *cell = &s.operand.bits[bit];
+            assert(g[0].a == match);
+            assert(g[0].b == ((i & (1u << bit)) ? cell->q.out : cell->not_q.out));
+            assert(g[1].a == g[0].out && g[1].b == g[0].out);
+            match = g[1].out;
+        }
+        assert(match == s.select[i]);
+        any |= match;
+    }
+    for (size_t span = 1; span < s.cells; span *= 2) {
+        for (size_t i = 0; i + span < s.cells; i += 2 * span) {
+            assert(g->a == !(op == 9 && value >= i && value < i + span));
+            assert(g->b == !(op == 9 && value >= i + span && value < i + 2 * span && value < s.cells));
+            ++g;
+            if (span * 2 < s.cells) {
+                assert(g->a == g[-1].out && g->b == g[-1].out);
+                ++g;
+            }
+        }
+    }
+    assert(s.store == any);
+    if (s.cells)
+        assert(g[-1].out == s.store);
     assert(s.read == (done && op == 5));
     assert(s.display == (done && op == 3));
     assert(s.emit == (done && op == 6));
@@ -151,6 +185,10 @@ static void compare(Mens *m, struct imago *ref, bool log)
     for (size_t i = 0; i < s.cells; ++i) {
         assert(s.select[i] == (s.store && i == value));
         assert(s.work[i].value == ref->work[i]);
+        for (unsigned bit = 0; bit < 8; ++bit) {
+            assert(s.work[i].bits[bit].set_n.b == s.select[i]);
+            assert(s.work[i].bits[bit].reset_n.b == s.select[i]);
+        }
     }
     if (done) {
         assert(trace.ins.opcode == s.opcode.value && trace.ins.value == s.operand.value);
@@ -161,6 +199,36 @@ static void compare(Mens *m, struct imago *ref, bool log)
         printf("%zu %02X %02X -> %zu reg=%u wait=%d take=%d store=%d halt=%d gates=%zu\n",
                pc, op, value, m->address, (unsigned)m->reg, m->waiting, s.take,
                s.store, m->halted, mens_gates(&s));
+}
+
+static void check_stores(void)
+{
+    const size_t sizes[] = {0, 1, 3, 4, 255, 256, 257};
+    for (size_t i = 0; i <= sizeof sizes / sizeof sizes[0]; ++i) {
+        bool connected = i != 0;
+        size_t size = connected ? sizes[i - 1] : 4;
+        for (unsigned v = 0; v < 256; ++v) {
+            uint8_t code[] = {9, (uint8_t)v};
+            uint8_t a[257] = {0}, b[257] = {0};
+            Mens m = {.memory=code, .size=sizeof code, .reg=42, .waiting=true,
+                      .input_ready=true, .work=connected ? a : NULL, .work_size=size};
+            struct imago r = imago_load(code, sizeof code);
+            r.output = NULL;
+            r.reg = m.reg;
+            r.waiting = r.input_ready = true;
+            r.work = connected ? b : NULL;
+            r.work_size = size;
+            compare(&m, &r, false);
+            bool valid = connected && v < size;
+            assert(m.address == (valid ? 2 : 0) && m.reg == 42);
+            assert(m.waiting && m.input_ready && !m.halted);
+            for (unsigned j = 0; j < sizeof a; ++j)
+                assert(a[j] == (valid && j == v ? 42 : 0));
+            if (size == 4 && (v == 3 || v == 4))
+                printf("connected=%d size=%zu value=%u next=%zu work=%u\n",
+                       connected, size, v, m.address, (unsigned)a[v]);
+        }
+    }
 }
 
 static void check_branches(void)
@@ -235,26 +303,9 @@ static void check_decode(void)
         total[i] = mens_gates(&s);
         printf("cells=%zu gates=%zu control=%zu\n", sizes[i], total[i], s.count);
     }
-    // 各番地は8桁の一致、書き込み許可、記憶の分だけ増える。
+    // 各番地の一致16個と記憶32個。選択の反転を再利用し、最後の反転は不要。
     for (unsigned i = 1; i < 3; ++i)
-        assert(total[i] - total[0] == sizes[i] * (8 * 2 + 2 + 32));
-
-    // 末尾の256番地分を、ラッチの出力から選択信号までたどる。
-    assert(s.count >= 256 * 18);
-    const NexusGate *g = s.gates + (s.count - 256 * 18);
-    for (unsigned i = 0; i < 256; ++i) {
-        bool match = true;
-        for (unsigned bit = 0; bit < 8; ++bit, g += 2) {
-            const MemoriaCell *cell = &s.operand.bits[bit];
-            assert(g[0].a == match);
-            assert(g[0].b == ((i & (1u << bit)) ? cell->q.out : cell->not_q.out));
-            assert(g[1].a == g[0].out && g[1].b == g[0].out);
-            match = g[1].out;
-        }
-        assert(g[0].a == s.store && g[0].b == match);
-        assert(g[1].out == s.select[i]);
-        g += 2;
-    }
+        assert(total[i] - total[0] == sizes[i] * (16 + 32) + 2 * (sizes[i] - 1) - 1);
 }
 
 static void check_flags(void)
@@ -351,6 +402,7 @@ int main(void)
     }
     check_decode();
     check_branches();
+    check_stores();
     // 奇数開始を直接与え、値の番地が上位バイトへ繰り上がる場合を調べる。
     const uint8_t edge[257] = {[255]=1, [256]=42};
     const size_t starts[] = {255, 256, 257, SIZE_MAX};
