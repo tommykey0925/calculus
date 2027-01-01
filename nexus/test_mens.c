@@ -623,8 +623,45 @@ static void check_scribe(void)
     assert(output.value == 51);
 }
 
+static void check_flash_gate(NexusGate gate, bool a, bool b)
+{
+    assert(gate.a == a && gate.b == b && gate.out == !(a && b));
+}
+
+static void check_flash_permissions(void)
+{
+    const FlashMode modes[] = {FLASH_OFF, FLASH_PROGRAM, FLASH_RUN};
+    for (size_t i = 0; i < sizeof modes / sizeof modes[0]; ++i) {
+        for (int initialized = 0; initialized <= 1; ++initialized) {
+            if (modes[i] == FLASH_RUN && !initialized)
+                continue; // 初回消去前は実行モードに入れない。
+            uint8_t cell = 5, data = 1;
+            MensFlash f = {.cells=&cell, .size=1, .initialized=initialized != 0};
+            if (modes[i] != FLASH_OFF)
+                assert(flash_power_on(&f, modes[i]));
+            const bool erase = modes[i] == FLASH_PROGRAM;
+            const bool program = erase && initialized;
+            FlashPermissions s = flash_permissions(&f);
+            bool run = modes[i] == FLASH_RUN;
+            check_flash_gate(s.not_run, run, run);
+            check_flash_gate(s.erase_n, modes[i] != FLASH_OFF, !run);
+            check_flash_gate(s.erase, !erase, !erase);
+            check_flash_gate(s.program_n, erase, initialized != 0);
+            check_flash_gate(s.program, !program, !program);
+            assert(flash_program(&f, &data, 1) == program);
+            assert(cell == (program ? 1 : 5));
+            assert(flash_erase(&f) == erase);
+            assert(cell == (erase ? 255 : 5));
+            assert(f.initialized == (initialized || erase));
+            printf("flash mode=%zu initialized=%d erase=%d program=%d cell=%02X\n",
+                   i, initialized, s.erase.out, s.program.out, (unsigned)cell);
+        }
+    }
+}
+
 static void check_flash(void)
 {
+    check_flash_permissions();
     // Nucleus と Testa。通常起動では同じ命令列を Interpres で変換する。
     uint8_t source[] = {9,0, 9,1, 9,2, 9,3, 8,10, 5,0, 2,170, 7,20,
                         1,63, 8,22, 1,49, 6,0, 8,10};

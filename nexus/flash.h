@@ -35,9 +35,27 @@ static inline void flash_power_off(MensFlash *f)
     f->mode = FLASH_OFF;
 }
 
+// モードと初回消去の印から決まる許可。書き込む内容の検査とは分ける。
+typedef struct {
+    NexusGate not_run, erase_n, erase, program_n, program;
+} FlashPermissions;
+
+static inline FlashPermissions flash_permissions(const MensFlash *f)
+{
+    bool run = f->mode == FLASH_RUN;
+    bool powered = run || f->mode == FLASH_PROGRAM;
+    FlashPermissions s;
+    s.not_run = nexus_nand(run, run);
+    s.erase_n = nexus_nand(powered, s.not_run.out);
+    s.erase = nexus_nand(s.erase_n.out, s.erase_n.out);
+    s.program_n = nexus_nand(s.erase.out, f->initialized);
+    s.program = nexus_nand(s.program_n.out, s.program_n.out);
+    return s;
+}
+
 static inline bool flash_erase(MensFlash *f)
 {
-    if (f->mode != FLASH_PROGRAM)
+    if (!flash_permissions(f).erase.out)
         return false;
     memset(f->cells, 0xff, f->size);
     f->initialized = true;
@@ -46,7 +64,7 @@ static inline bool flash_erase(MensFlash *f)
 
 static inline bool flash_program(MensFlash *f, const uint8_t *source, size_t size)
 {
-    if (f->mode != FLASH_PROGRAM || !f->initialized || !source || size != f->size)
+    if (!flash_permissions(f).program.out || !source || size != f->size)
         return false;
     // 一つでも消去が必要なら、先頭から一切変更しない。
     for (size_t i = 0; i < size; ++i)
