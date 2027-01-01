@@ -18,7 +18,7 @@ typedef struct {
 typedef struct {
     // 固定部、番地の各桁、作業メモリの各番地の順に上限を確保する。
     NexusGate gates[512 + 18 * sizeof(size_t) * 8 + 18 * 256];
-    size_t count, cells;
+    size_t count, cells, work_start;
     size_t opcode_address, operand_address, sequential;
     bool no_wrap, below_size, target_valid;
     bool fetch, decode[10], zero, take, read, write, display, emit, store;
@@ -59,14 +59,40 @@ static inline bool mens_either(MensSignals *s, bool a, bool b)
 }
 
 // pattern は固定配線。各桁でラッチの正出力か反転出力を使う。
-static inline bool mens_matches(MensSignals *s, const MemoriaStep *bus, unsigned pattern)
+static inline bool mens_match_n(MensSignals *s, const MemoriaStep *bus, unsigned pattern,
+                                bool enable)
 {
-    bool match = true;
+    bool match_n = false;
     for (unsigned i = 0; i < 8; ++i) {
         const MemoriaCell *bit = &bus->bits[i];
-        match = mens_both(s, match, (pattern & (1u << i)) ? bit->q.out : bit->not_q.out);
+        bool match = i ? mens_invert(s, match_n) : enable;
+        match_n = mens_gate(s, match, (pattern & (1u << i)) ? bit->q.out : bit->not_q.out);
     }
-    return match;
+    return match_n;
+}
+
+static inline bool mens_matches(MensSignals *s, const MemoriaStep *bus, unsigned pattern)
+{
+    return mens_invert(s, mens_match_n(s, bus, pattern, true));
+}
+
+// 接続した番地の選択を二つずつまとめる。余った1本は次の段に直結する。
+static inline bool mens_select_work(MensSignals *s)
+{
+    bool inactive[256];
+    s->work_start = s->count;
+    for (unsigned i = 0; i < s->cells; ++i) {
+        inactive[i] = mens_match_n(s, &s->operand, i, s->decode[9]);
+        s->select[i] = mens_invert(s, inactive[i]);
+    }
+    if (s->cells < 2)
+        return s->cells == 1 && s->select[0];
+    for (size_t n = s->cells; n > 2; n = (n + 1) / 2) {
+        for (size_t i = 0; i < n; i += 2)
+            inactive[i / 2] = i + 1 < n ? mens_both(s, inactive[i], inactive[i + 1])
+                                        : inactive[i];
+    }
+    return mens_gate(s, inactive[0], inactive[1]);
 }
 
 // 命令実行前のレジスタ値にはラッチの反転出力がない。
@@ -211,7 +237,9 @@ static inline bool mens_step(Mens *m, MensSignals *s)
     bool plain = mens_matches(s, &s->operand, 0);
     bool branch = mens_both(s, s->target_valid, mens_either(s, d[7], d[8]));
     s->take = mens_both(s, branch, mens_either(s, d[8], mens_both(s, d[7], s->zero)));
-    s->store = mens_both(s, d[9], m->work && value < m->work_size);
+    // Cは配列から接続できるバイト数だけを決める。命令の値とは比較しない。
+    s->cells = !m->work ? 0 : m->work_size < 256 ? m->work_size : 256;
+    s->store = mens_select_work(s);
     bool halt = mens_both(s, plain, d[4]);
     bool input = mens_both(s, plain, d[5]);
     s->read = mens_both(s, input, m->input_ready);
@@ -246,9 +274,7 @@ static inline bool mens_step(Mens *m, MensSignals *s)
     m->waiting = s->waiting.q.out;
     m->input_ready = s->input_ready.q.out;
     m->halted = s->halted.q.out;
-    s->cells = !m->work ? 0 : m->work_size < 256 ? m->work_size : 256;
     for (unsigned i = 0; i < s->cells; ++i) {
-        s->select[i] = mens_both(s, s->store, mens_matches(s, &s->operand, i));
         s->work[i] = memoria_step(m->work[i], m->reg, s->select[i]);
         if (s->select[i])
             m->work[i] = s->work[i].value;
