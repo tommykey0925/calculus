@@ -236,6 +236,12 @@ static inline uint16_t mens_rows(MensSignals *s, const uint8_t *memory,
     return out;
 }
 
+static inline void mens_latch_instruction(MensSignals *s, uint16_t word, bool load)
+{
+    s->opcode = memoria_step(s->opcode.value, (uint8_t)(word >> 8), load);
+    s->operand = memoria_step(s->operand.value, (uint8_t)word, load);
+}
+
 static inline void mens_instruction(MensSignals *s, const Mens *m)
 {
     s->rows = m->memory ? m->size / 2 : 0;
@@ -246,8 +252,7 @@ static inline void mens_instruction(MensSignals *s, const Mens *m)
     }
     bool load = s->fetch && s->row < s->rows;
     uint16_t word = load ? mens_rows(s, m->memory, 0, s->rows, s->levels) : 0;
-    s->opcode = memoria_step(0, (uint8_t)(word >> 8), load);
-    s->operand = memoria_step(0, (uint8_t)word, load);
+    mens_latch_instruction(s, word, load);
 }
 
 static inline bool mens_step(Mens *m, MensSignals *s)

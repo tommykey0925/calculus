@@ -318,6 +318,44 @@ static void check_selection(void)
     }
 }
 
+static void check_instruction_hold(void)
+{
+    const uint8_t code[] = {[254]=1, 0xA5, 2, 0x5A};
+    Mens m = {.memory=code, .size=sizeof code, .address=254};
+    MensSignals first;
+    bool done = mens_step(&m, &first);
+    assert(done && m.address == 256 && m.reg == 0xA5);
+    assert(first.opcode.value == 1 && first.operand.value == 0xA5);
+
+    // 番地更新後、読み出し許可を落として前の出力だけを戻す。
+    MensSignals s = {.opcode_address=m.address, .opcode=first.opcode, .operand=first.operand};
+    mens_instruction(&s, &m);
+    printf("hold pc=%zu enable=%d q=%02X%02X\n", m.address, s.opcode.bits[0].set_n.b,
+           (unsigned)s.opcode.value, (unsigned)s.operand.value);
+    assert(s.opcode.value == 1 && s.operand.value == 0xA5);
+
+    // 行選択の出力を固定し、両ラッチの許可だけを変える。
+    uint16_t word = mens_rows(&s, code, 0, s.rows, s.levels);
+    assert(s.row == 128 && word == 0x025A);
+    for (unsigned load = 0; load < 2; ++load) {
+        mens_latch_instruction(&s, word, load != 0);
+        printf("hold input=%04X enable=%d q=%02X%02X\n", (unsigned)word,
+               s.opcode.bits[0].set_n.b, (unsigned)s.opcode.value, (unsigned)s.operand.value);
+        assert(s.opcode.value == code[load ? 256 : 254]);
+        assert(s.operand.value == code[load ? 257 : 255]);
+        for (unsigned i = 0; i < 16; ++i) {
+            const MemoriaCell *bit = i < 8 ? &s.operand.bits[i] : &s.opcode.bits[i - 8];
+            bool old = (0x01A5u >> i) & 1u;
+            bool data = ((unsigned)word >> i) & 1u;
+            assert(bit->set_n.a == data);
+            check_flag(bit, old, load != 0, load ? data : old);
+        }
+    }
+    done = mens_step(&m, &first);
+    assert(done && m.address == 258 && m.reg == 0xFF);
+    assert(first.opcode.value == s.opcode.value && first.operand.value == s.operand.value);
+}
+
 static void check_rows(void)
 {
     uint8_t code[261];
@@ -464,6 +502,7 @@ int main(void)
         compare(&m, &r, false);
     }
     check_rows();
+    check_instruction_hold();
     check_decode();
     check_branches();
     check_stores();
