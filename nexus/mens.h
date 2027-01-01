@@ -15,12 +15,21 @@ typedef struct {
     FILE *output, *errors;
 } Mens;
 
+// 同じ行選択線を使う16桁の信号をまとめて記録する。
 typedef struct {
+    bool used;
+    uint16_t left, right, left_n, right_n, out;
+} MensRowChoice;
+
+typedef struct {
+    size_t rows, row, levels;
+    NexusGate inverted[sizeof(size_t) * 8];
+    MensRowChoice path[sizeof(size_t) * 8];
     // 固定部、番地の各桁、作業メモリの各番地の順に上限を確保する。
     NexusGate gates[512 + 18 * sizeof(size_t) * 8 + 18 * 256];
     size_t count, cells, work_start;
     size_t opcode_address, operand_address, sequential;
-    bool no_wrap, below_size, target_valid;
+    bool aligned, below_size, target_valid;
     bool fetch, decode[10], zero, take, read, write, display, emit, store;
     MemoriaStep opcode, operand;
     MemoriaCell waiting, input_ready, halted;
@@ -31,7 +40,8 @@ typedef struct {
 
 static inline size_t mens_gates(const MensSignals *s)
 {
-    return s->count + 72 + 3 * 4 + 32 * (3 + sizeof(size_t) + s->cells);
+    size_t choices = s->rows ? s->rows - 1 : 0;
+    return s->levels + 48 * choices + s->count + 72 + 3 * 4 + 32 * (3 + sizeof(size_t) + s->cells);
 }
 
 static inline bool mens_gate(MensSignals *s, bool a, bool b)
@@ -131,13 +141,13 @@ static inline uint8_t mens_bus_select(MensSignals *s, bool select, uint8_t a, ui
     return result;
 }
 
-// 上位桁は、奇数開始のときだけ順次番地と同じ繰り上がりを使う。
-static inline bool mens_fetch_addresses(MensSignals *s, size_t pc)
+// 偶数開始なら同じ行の値は最下位を1にした番地にある。
+static inline void mens_fetch_addresses(MensSignals *s, size_t pc)
 {
-    MensSelect odd = mens_select_lines(s, (pc & 1) != 0);
+    s->aligned = mens_invert(s, (pc & 1) != 0);
     s->opcode_address = pc;
-    s->operand_address = odd.inverted;
-    s->sequential = odd.direct;
+    s->operand_address = pc | 1;
+    s->sequential = pc & 1;
     bool carry = true;
     for (size_t mask = 2; mask; mask <<= 1) {
         bool old = (pc & mask) != 0;
@@ -147,17 +157,13 @@ static inline bool mens_fetch_addresses(MensSignals *s, size_t pc)
         carry = mens_invert(s, pair);
         if (sum)
             s->sequential |= mask;
-        if (mens_choose(s, odd, sum, old))
-            s->operand_address |= mask;
     }
-    return carry;
 }
 
 // 値の番地から命令列の長さを引く。差は作らず、借りだけを上位へ渡す。
 static inline bool mens_below_size(MensSignals *s, size_t size, bool size_n[])
 {
-    // 値の番地の最下位を反転すると開始番地の最下位に戻る。
-    bool borrow = mens_both(s, (s->opcode_address & 1) != 0, (size & 1) != 0);
+    bool borrow = false;
     for (size_t bit = 1, mask = 2; mask; mask <<= 1, ++bit) {
         bool a = (s->operand_address & mask) != 0;
         bool b = (size & mask) != 0;
@@ -208,21 +214,52 @@ static inline size_t mens_next_address(MensSignals *s, bool done)
     return result;
 }
 
+// 完全な行を下位番地側から二つずつまとめる。片側だけなら直結する。
+static inline uint16_t mens_rows(MensSignals *s, const uint8_t *memory,
+                                 size_t first, size_t rows, size_t levels)
+{
+    if (rows == 1)
+        return (uint16_t)((unsigned)memory[2 * first] << 8 | memory[2 * first + 1]);
+    size_t bit = levels - 1;
+    size_t half = (size_t)1 << bit;
+    if (rows <= half)
+        return mens_rows(s, memory, first, rows, bit);
+    uint16_t left = mens_rows(s, memory, first, half, bit);
+    uint16_t right = mens_rows(s, memory, first + half, rows - half, bit);
+    // 各桁の否定論理積を16本並列で評価。記録は選択行を含む経路だけ残す。
+    NexusGate line = s->inverted[bit];
+    uint16_t left_n = (uint16_t)~(left & (line.out ? UINT16_MAX : 0));
+    uint16_t right_n = (uint16_t)~(right & (line.a ? UINT16_MAX : 0));
+    uint16_t out = (uint16_t)~(left_n & right_n);
+    if (first <= s->row && s->row < first + rows)
+        s->path[bit] = (MensRowChoice){true, left, right, left_n, right_n, out};
+    return out;
+}
+
+static inline void mens_instruction(MensSignals *s, const Mens *m)
+{
+    s->rows = m->memory ? m->size / 2 : 0;
+    s->row = s->opcode_address >> 1;
+    for (size_t span = 1; span < s->rows; span <<= 1) {
+        bool right = (s->row & span) != 0;
+        s->inverted[s->levels++] = nexus_nand(right, right);
+    }
+    bool load = s->fetch && s->row < s->rows;
+    uint16_t word = load ? mens_rows(s, m->memory, 0, s->rows, s->levels) : 0;
+    s->opcode = memoria_step(0, (uint8_t)(word >> 8), load);
+    s->operand = memoria_step(0, (uint8_t)word, load);
+}
+
 static inline bool mens_step(Mens *m, MensSignals *s)
 {
     *s = (MensSignals){0};
     size_t pc = m->address;
     bool active = mens_both(s, m->memory != NULL, mens_invert(s, m->halted));
-    bool carry = mens_fetch_addresses(s, pc);
-    s->no_wrap = mens_gate(s, (pc & 1) != 0, carry);
+    mens_fetch_addresses(s, pc);
     bool size_n[sizeof(size_t) * 8];
     s->below_size = mens_below_size(s, m->size, size_n);
-    s->fetch = mens_both(s, active, mens_both(s, s->no_wrap, s->below_size));
-    // 回路の許可とは別に、Cで両ポートの実際の添字を保護する。
-    bool load = s->fetch && m->memory && s->opcode_address < m->size &&
-                s->operand_address < m->size;
-    s->opcode = memoria_step(0, load ? m->memory[s->opcode_address] : 0, load);
-    s->operand = memoria_step(0, load ? m->memory[s->operand_address] : 0, load);
+    s->fetch = mens_both(s, active, mens_both(s, s->aligned, s->below_size));
+    mens_instruction(s, m);
     uint8_t value = s->operand.value;
     bool fits = mens_target_fits(s, m->size, size_n);
     s->target_valid = mens_both(s, s->operand.bits[0].not_q.out, fits);
