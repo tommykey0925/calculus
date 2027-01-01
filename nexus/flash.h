@@ -98,6 +98,8 @@ typedef struct {
 
 typedef struct {
     NexusXor low;
+    NexusGate low_sum;
+    size_t next;
     FlashEndBit upper[sizeof(size_t) * 8 - 1];
     NexusGate carry[sizeof(size_t) * 8 - 2];
     bool last;
@@ -108,12 +110,16 @@ static inline FlashEnd flash_end(size_t index, size_t size)
     FlashEnd end;
     // 最下位は必ず反転するので、元の桁が異なれば一致。桁上げは元の値。
     bool carry = (index & 1) != 0;
+    end.low_sum = nexus_nand(carry, carry);
+    end.next = end.low_sum.out;
     end.low = nexus_xor(carry, (size & 1) != 0);
     bool match = end.low.gates[3].out;
     for (unsigned i = 1; i < sizeof(size_t) * 8; ++i) {
         size_t mask = (size_t)1 << i;
         FlashEndBit *bit = &end.upper[i - 1];
         bit->sum = nexus_xor((index & mask) != 0, carry);
+        if (bit->sum.gates[3].out)
+            end.next |= mask;
         bit->difference = nexus_xor(bit->sum.gates[3].out, (size & mask) != 0);
         bool different = bit->difference.gates[3].out;
         bit->same = nexus_nand(different, different);
@@ -133,21 +139,26 @@ static inline FlashEnd flash_end(size_t index, size_t size)
 // passed は先頭から現在のバイトまでの合否。write は末尾でのみ有効。
 typedef struct {
     NexusGate safe, passed_n, passed, write_n, write;
-    MensFlag low, high;
+    MensPhase low, high;
+    MensFlag pass_low, pass_high;
 } FlashScan;
 
-static inline FlashScan flash_scan(bool prior, bool needs_erase, bool last)
+static inline FlashScan flash_scan(bool prior, bool needs_erase, size_t index, size_t size)
 {
-    FlashScan s;
+    FlashEnd end = flash_end(index, size);
+    FlashScan s = {0};
     s.safe = nexus_nand(needs_erase, needs_erase);
     s.passed_n = nexus_nand(prior, s.safe.out);
     s.passed = nexus_nand(s.passed_n.out, s.passed_n.out);
-    // 前回の立ち上がり後は両段とも prior。命令取り込み用の信号は不要。
-    MensPhase phase = {.clock_n = nexus_nand(false, false)};
-    s.low = mens_flag_phase(&phase, prior, prior, s.passed.out);
-    phase.clock_n = nexus_nand(true, true);
-    s.high = mens_flag_phase(&phase, s.low.front.q.out, s.low.output.q.out, s.passed.out);
-    s.write_n = nexus_nand(s.passed.out, last);
+    // 立ち上がり後は両段が等しい。合否と位置には同じクロックを渡す。
+    s.low.clock_n = nexus_nand(false, false);
+    s.pass_low = mens_flag_phase(&s.low, prior, prior, s.passed.out);
+    mens_address_phase(&s.low, index, index, end.next);
+    s.high.clock_n = nexus_nand(true, true);
+    s.pass_high = mens_flag_phase(&s.high, s.pass_low.front.q.out,
+                                 s.pass_low.output.q.out, s.passed.out);
+    mens_address_phase(&s.high, s.low.front, s.low.output, end.next);
+    s.write_n = nexus_nand(s.passed.out, end.last);
     s.write = nexus_nand(s.write_n.out, s.write_n.out);
     return s;
 }
@@ -158,10 +169,12 @@ static inline bool flash_program(MensFlash *f, const uint8_t *source, size_t siz
     if (!passed || !source || size != f->size)
         return false;
     bool write = false;
-    for (size_t i = 0; i < size; ++i) {
+    size_t i = 0;
+    while (i < size) {
         FlashTransition byte = flash_transition(f->cells[i], source[i]);
-        FlashScan s = flash_scan(passed, byte.needs_erase.out, flash_end(i, size).last);
-        passed = s.high.output.q.out;
+        FlashScan s = flash_scan(passed, byte.needs_erase.out, i, size);
+        i = s.high.output;
+        passed = s.pass_high.output.q.out;
         write = s.write.out;
     }
     if (!write)
