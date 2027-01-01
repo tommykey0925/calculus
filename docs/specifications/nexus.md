@@ -66,7 +66,7 @@ gcc -std=c17 nexus/test_byte.c -o test_byte && ./test_byte
 
 `LEGE` で `waiting` が立ったら `input` に値を置き、`input_ready` を立てて同じ番地を再実行する。値65なら `read` と `write` が立ち、`acc.value` が65になる。続く `SALTAZ` では `zero=0` なので `take=0`。値0を読むと両信号が1になる。
 
-`gates[0]` から `count` 個に制御・選択・番地計算の入出力を評価順に残す。`mens_gates(&s)` はこれにクロック反転と命令取り込み許可の3個、`add` の72個と、`opcode`、`operand`、レジスタの前段 `acc_front` と後段 `acc`、番地の前段 `input_stage[i]` と後段 `address[i]`、各作業バイトの32個ずつと、待機・未読の各段と停止の計5個のラッチに各4個を加える。作業領域は先頭256バイトまで。命令の行選択は別に数え、総数に含める。`MensPhase` はクロックの各区間（phase）の記録。`low` と `high` は同じ回路の観測値なので一度だけ数える。`address[0]` が下位8ビット。次のステップには後段の `high.output` を渡す。
+`gates[0]` から `count` 個に制御・選択・番地計算の入出力を評価順に残す。`mens_gates(&s)` はこれにクロック反転と命令取り込み許可の3個、`add` の72個と、`opcode`、`operand`、レジスタの前段 `acc_front` と後段 `acc`、番地の前段 `input_stage[i]` と後段 `address[i]`、各作業バイトの32個ずつと、待機・未読・停止の各段の計6個のラッチに各4個を加える。作業領域は先頭256バイトまで。命令の行選択は別に数え、総数に含める。`MensPhase` はクロックの各区間（phase）の記録。`low` と `high` は同じ回路の観測値なので一度だけ数える。`address[0]` が下位8ビット。次のステップには後段の `high.output` を渡す。
 
 `low.acc` は実行前の値を保ち、`low.acc_front` は `write` が1なら新しい値、0なら実行前の値を取り込む。立ち上がりで `high.acc_front` の値が `high.acc` に移る。従来の `MensSignals.acc` はこの後段の記録を写したもの。書き込みの有無は `write` で読む。
 
@@ -88,7 +88,9 @@ gcc -std=c17 nexus/test_byte.c -o test_byte && ./test_byte
 gcc -std=c17 nexus/test_mens.c imago/imago.c -o test_mens && ./test_mens
 ```
 
-`low` と `high` の `waiting` と `input_ready` には、待機と未読の[前段と後段](../decisions/nexus.md#待機未読停止を保持する)を記録する。`MensSignals.waiting` と `MensSignals.input_ready` は後段の記録を写したもの。`test_mens` の `q` は待機、未読、停止（`halted`）の順。入力待ちでは `read=0 q=100`、取り込むと `read=1 q=000` になる。停止後は `fetch=0` で3ビットとも保持する。
+`low` と `high` の `waiting`、`input_ready`、`halted` には、待機・未読・停止の[前段と後段](../decisions/nexus.md#待機未読停止を保持する)を記録する。`MensSignals.waiting`、`MensSignals.input_ready`、`MensSignals.halted` は後段の記録を写したもの。`test_mens` の `q` は待機、未読、停止（`halted`）の順。入力待ちでは `read=0 q=100`、取り込むと `read=1 q=000` になる。停止後は `fetch=0` で3ビットとも保持する。
+
+`stop` 行は停止出力を読み出し判定に戻した部分試験。`low` と `high` は各区間の停止出力、直後の `fetch` はその出力で再評価した読み出し許可を示す。`stop next` は次の周期の結果。`halt_enable` は停止要求 `halt_request` を示す。
 
 `lege` 行は同じ命令のまま未読の出力を戻した部分回路の記録。待機、未読の順に `candidate=10` でも、クロックが高い間は前段 `front=00`、後段 `high=00` を保つ。`lege next` は次の空の `LEGE` を実行した結果。
 
@@ -113,4 +115,4 @@ grep -v '^回路 ' trace | diff -u boot -
              → X → 88+170 → 2 → zero=0 take=0 → 番地16 → ? → 番地10で待機
 ```
 
-番地64ビット、作業4バイトでは命令13行の選択が580個、その他の制御・選択・番地計算が1,526個、加算器が72個、記憶が32個×24バイトと4個×5ビットで計2,966ゲート。命令を繰り返しても同じ回路を使う。各ゲートを仮に上側の並列2個と下側の直列2個で作ると、トランジスタは2,966×4＝11,864個相当になる。前節の除外分やクロックの発生器、配線の駆動回路は含まない。[待機と未読を2段で保持する](../decisions/nexus.md#待機未読停止を保持する)仮想回路の値で、実機全体の必要数や下限を示す値ではない。
+番地64ビット、作業4バイトでは命令13行の選択が580個、その他の制御・選択・番地計算が1,524個、加算器が72個、記憶が32個×24バイトと4個×6ビットで計2,968ゲート。命令を繰り返しても同じ回路を使う。各ゲートを仮に上側の並列2個と下側の直列2個で作ると、トランジスタは2,968×4＝11,872個相当になる。前節の除外分やクロックの発生器、配線の駆動回路は含まない。[待機・未読・停止を2段で保持する](../decisions/nexus.md#待機未読停止を保持する)仮想回路の値で、実機全体の必要数や下限を示す値ではない。

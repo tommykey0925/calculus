@@ -70,10 +70,12 @@ static void compare(Mens *m, struct imago *ref, bool log)
     check_flag_phases(&s.low.waiting, &s.high.waiting, waiting, ref->waiting);
     check_flag_phases(&s.low.input_ready, &s.high.input_ready, ready, ref->input_ready);
     assert(s.read == (input && ready));
-    check_flag(&s.halted, halted, !halted && ref->halted, ref->halted);
+    check_flag_phases(&s.low.halted, &s.high.halted, halted, ref->halted);
+    assert(s.halt_request == (!halted && ref->halted));
+    assert(s.halted.q.out == ref->halted);
     if (log && (input || ref->halted))
         printf("pc=%zu fetch=%d read=%d halt_enable=%d q=%d%d%d\n", pc, s.fetch,
-               s.read, s.halted.set_n.b, s.high.waiting.output.q.out,
+               s.read, s.halt_request, s.high.waiting.output.q.out,
                s.high.input_ready.output.q.out, s.halted.q.out);
     assert(m->address == ref->address && m->reg == ref->reg);
     for (unsigned i = 0; i < 8; ++i) {
@@ -102,7 +104,7 @@ static void compare(Mens *m, struct imago *ref, bool log)
         ++levels;
     assert(s.levels == levels);
     size_t supply = levels + (rows ? rows - 1 : 0) * 48;
-    assert(mens_gates(&s) == s.count + supply + 3 + 72 + 5 * 4 + 32 * (4 + s.cells + 2 * sizeof pc));
+    assert(mens_gates(&s) == s.count + supply + 3 + 72 + 6 * 4 + 32 * (4 + s.cells + 2 * sizeof pc));
     if (pc == 254 || (log && m->waiting) || (!fetched && m->halted)) {
         const MemoriaCell *bit = &s.high.address[1].bits[0];
         printf("pc=%zu->%zu done=%d bit8 set_n=%d reset_n=%d q=%d\n",
@@ -540,8 +542,45 @@ static void check_lege_feedback(uint8_t byte)
     printf("lege next pc=%zu reg=%u wait=%d\n", m.address, (unsigned)m.reg, m.waiting);
 }
 
+static void check_stop_feedback(uint8_t op)
+{
+    const uint8_t code[] = {1,42, op,0, 1,99};
+    Mens m = {.memory=code, .size=sizeof code, .address=2, .reg=42};
+    MensSignals s;
+    bool done = mens_step(&m, &s);
+    size_t pc = op == 4 ? 4 : 2;
+    assert(done == (op == 4) && s.fetch && m.halted && m.reg == 42);
+    assert(m.address == pc && s.low.output == 2 && s.low.front == pc);
+
+    // 各段の出力を読み出し判定に戻す。命令を実行し直さない。
+    MensSignals feedback = {0};
+    bool size_n[sizeof(size_t) * 8];
+    Mens state = m;
+    state.address = s.low.output;
+    state.halted = s.low.halted.output.q.out;
+    mens_fetch_enable(&feedback, &state, size_n);
+    bool low_fetch = feedback.fetch;
+    assert(!state.halted && low_fetch);
+    bool running = mens_fetch_enable(&feedback, &m, size_n);
+    assert(!feedback.fetch && feedback.aligned && feedback.below_size);
+    MensPhase high = mens_clock(true, feedback.fetch);
+    mens_address_phase(&high, s.high.front, s.high.output, mens_address_input(&feedback, false));
+    // fetch=0 で停止要求が消えても、停止状態は保持する。
+    bool candidate = mens_halt_next(&feedback, running, false);
+    assert(candidate);
+    MensFlag stop = mens_flag_phase(&high, s.high.halted.front.q.out, m.halted, candidate);
+    assert(!high.load.out && stop.front.q.out && stop.output.q.out && high.output == pc);
+    printf("stop op=%02X low=%d fetch=%d high=%d fetch=%d pc=%zu\n", (unsigned)op,
+           state.halted, low_fetch, stop.output.q.out, feedback.fetch, high.output);
+    assert(!mens_step(&m, &s) && !s.fetch && !s.low.load.out && !s.high.load.out);
+    assert(m.halted && m.address == pc && m.reg == 42 && !s.write && !s.halt_request);
+    printf("stop next fetch=%d pc=%zu reg=%u\n", s.fetch, m.address, (unsigned)m.reg);
+}
+
 int main(void)
 {
+    check_stop_feedback(4);
+    check_stop_feedback(0);
     check_lege_feedback(65);
     check_lege_feedback(0);
     check_acc_feedback(2, 3, 5);
