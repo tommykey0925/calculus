@@ -48,7 +48,7 @@ typedef struct {
     NexusGate inverted[sizeof(size_t) * 8];
     MensRowChoice path[sizeof(size_t) * 8];
     // 固定部、番地の各桁、作業メモリの各番地の順に上限を確保する。
-    NexusGate gates[512 + 18 * sizeof(size_t) * 8 + 18 * 256];
+    NexusGate gates[512 + 18 * sizeof(size_t) * 8 + (18 + 24) * 256];
     size_t count, cells, work_start;
     size_t opcode_address, operand_address, sequential;
     bool aligned, below_size, target_valid;
@@ -58,14 +58,15 @@ typedef struct {
     MensAddition add;
     MensPhase low, high;
     MemoriaStep acc, work[256];
-    bool select[256];
+    MemoriaStep work_front[256], work_low[256], work_high_front[256];
+    bool select[256], select_n[256];
 } MensSignals;
 
 static inline size_t mens_gates(const MensSignals *s)
 {
     size_t choices = s->rows ? s->rows - 1 : 0;
     return s->levels + 48 * choices + s->count + 3 + 72 + 6 * 4
-           + 32 * (4 + 2 * sizeof(size_t) + s->cells);
+           + 32 * (4 + 2 * sizeof(size_t) + 2 * s->cells);
 }
 
 static inline bool mens_gate(MensSignals *s, bool a, bool b)
@@ -117,6 +118,7 @@ static inline bool mens_select_work(MensSignals *s)
     s->work_start = s->count;
     for (unsigned i = 0; i < s->cells; ++i) {
         inactive[i] = mens_match_n(s, &s->operand, i, s->decode[9], 8);
+        s->select_n[i] = inactive[i];
         s->select[i] = mens_invert(s, inactive[i]);
     }
     if (s->cells < 2)
@@ -155,14 +157,25 @@ static inline bool mens_choose(MensSignals *s, MensSelect lines, bool a, bool b)
     return mens_gate(s, left, right);
 }
 
-static inline uint8_t mens_bus_select(MensSignals *s, bool select, uint8_t a, uint8_t b)
+static inline uint8_t mens_choose_byte(MensSignals *s, MensSelect lines, uint8_t a, uint8_t b)
 {
     uint8_t result = 0;
-    MensSelect lines = mens_select_lines(s, select);
     for (unsigned mask = 1; mask <= 128; mask <<= 1)
         if (mens_choose(s, lines, (a & mask) != 0, (b & mask) != 0))
             result |= (uint8_t)mask;
     return result;
+}
+
+static inline uint8_t mens_bus_select(MensSignals *s, bool select, uint8_t a, uint8_t b)
+{
+    return mens_choose_byte(s, mens_select_lines(s, select), a, b);
+}
+
+static inline void mens_byte_phase(const MensPhase *p, MemoriaStep *front, MemoriaStep *output,
+                                   uint8_t previous_front, uint8_t old, uint8_t data)
+{
+    *front = memoria_step(previous_front, data, p->clock_n.out);
+    *output = memoria_step(old, front->value, p->clock_n.a);
 }
 
 // 偶数開始なら同じ行の値は最下位を1にした番地にある。
@@ -256,8 +269,7 @@ static inline MensFlag mens_flag_phase(const MensPhase *p, bool front, bool valu
 
 static inline void mens_acc_phase(MensPhase *p, uint8_t front, uint8_t reg, uint8_t data)
 {
-    p->acc_front = memoria_step(front, data, p->clock_n.out);
-    p->acc = memoria_step(reg, p->acc_front.value, p->clock_n.a);
+    mens_byte_phase(p, &p->acc_front, &p->acc, front, reg, data);
 }
 
 static inline void mens_address_phase(MensPhase *p, size_t front, size_t pc, size_t data)
@@ -419,7 +431,12 @@ static inline bool mens_step(Mens *m, MensSignals *s)
     m->input_ready = s->input_ready.q.out;
     m->halted = s->halted.q.out;
     for (unsigned i = 0; i < s->cells; ++i) {
-        s->work[i] = memoria_step(m->work[i], m->reg, s->select[i]);
+        MensSelect lines = {s->select[i], s->select_n[i]};
+        uint8_t old = m->work[i];
+        uint8_t candidate = mens_choose_byte(s, lines, m->reg, old);
+        mens_byte_phase(&s->low, &s->work_front[i], &s->work_low[i], old, old, candidate);
+        mens_byte_phase(&s->high, &s->work_high_front[i], &s->work[i],
+                        s->work_front[i].value, s->work_low[i].value, candidate);
         if (s->select[i])
             m->work[i] = s->work[i].value;
     }
