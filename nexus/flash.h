@@ -62,13 +62,41 @@ static inline bool flash_erase(MensFlash *f)
     return true;
 }
 
+// safe はそのビットを消去せずに書けるときに1。添字0が最下位。
+typedef struct {
+    NexusGate not_held[8], safe[8];
+    NexusGate pair_n[4], pair[4], half_n[2], half[2];
+    NexusGate needs_erase;
+} FlashTransition;
+
+static inline FlashTransition flash_transition(uint8_t held, uint8_t requested)
+{
+    FlashTransition s;
+    for (unsigned i = 0; i < 8; ++i) {
+        unsigned mask = 1u << i;
+        bool bit = (held & mask) != 0;
+        s.not_held[i] = nexus_nand(bit, bit);
+        s.safe[i] = nexus_nand(s.not_held[i].out, (requested & mask) != 0);
+    }
+    for (unsigned i = 0; i < 4; ++i) {
+        s.pair_n[i] = nexus_nand(s.safe[2*i].out, s.safe[2*i+1].out);
+        s.pair[i] = nexus_nand(s.pair_n[i].out, s.pair_n[i].out);
+    }
+    for (unsigned i = 0; i < 2; ++i) {
+        s.half_n[i] = nexus_nand(s.pair[2*i].out, s.pair[2*i+1].out);
+        s.half[i] = nexus_nand(s.half_n[i].out, s.half_n[i].out);
+    }
+    s.needs_erase = nexus_nand(s.half[0].out, s.half[1].out);
+    return s;
+}
+
 static inline bool flash_program(MensFlash *f, const uint8_t *source, size_t size)
 {
     if (!flash_permissions(f).program.out || !source || size != f->size)
         return false;
     // 一つでも消去が必要なら、先頭から一切変更しない。
     for (size_t i = 0; i < size; ++i)
-        if ((f->cells[i] & source[i]) != source[i])
+        if (flash_transition(f->cells[i], source[i]).needs_erase.out)
             return false;
     memmove(f->cells, source, size);
     return true;
