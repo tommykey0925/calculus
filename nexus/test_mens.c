@@ -67,6 +67,14 @@ static void compare(Mens *m, struct imago *ref, bool log)
                s.waiting.set_n.b, s.input_ready.set_n.b, s.halted.set_n.b,
                s.waiting.q.out, s.input_ready.q.out, s.halted.q.out);
     assert(m->address == ref->address && m->reg == ref->reg);
+    for (unsigned i = 0; i < 8; ++i) {
+        bool old = (reg >> i) & 1;
+        bool expected = (ref->reg >> i) & 1;
+        check_flag(&s.low.acc_front.bits[i], old, true, expected);
+        check_flag(&s.low.acc.bits[i], old, false, old);
+        check_flag(&s.high.acc_front.bits[i], expected, false, expected);
+        check_flag(&s.high.acc.bits[i], old, true, expected);
+    }
     assert(s.low.load.out == fetched && !s.high.load.out);
     assert(s.low.front == ref->address && s.low.output == pc);
     assert(s.high.front == ref->address && s.high.output == ref->address);
@@ -85,7 +93,7 @@ static void compare(Mens *m, struct imago *ref, bool log)
         ++levels;
     assert(s.levels == levels);
     size_t supply = levels + (rows ? rows - 1 : 0) * 48;
-    assert(mens_gates(&s) == s.count + supply + 3 + 72 + 3 * 4 + 32 * (3 + s.cells + 2 * sizeof pc));
+    assert(mens_gates(&s) == s.count + supply + 3 + 72 + 3 * 4 + 32 * (4 + s.cells + 2 * sizeof pc));
     if (pc == 254 || (log && m->waiting) || (!fetched && m->halted)) {
         const MemoriaCell *bit = &s.high.address[1].bits[0];
         printf("pc=%zu->%zu done=%d bit8 set_n=%d reset_n=%d q=%d\n",
@@ -471,8 +479,37 @@ static void check_flags(void)
     assert(m.halted && m.address == 0);
 }
 
+static void check_acc_feedback(uint8_t reg, uint8_t addend, uint8_t expected)
+{
+    const uint8_t code[] = {2, addend, 2, addend};
+    Mens m = {.memory=code, .size=sizeof code, .reg=reg};
+    MensSignals s;
+    assert(mens_step(&m, &s) && s.write && m.reg == expected);
+    uint8_t candidate = mens_add(m.reg, s.operand.value).sum;
+    MensPhase high = s.high;
+    uint8_t data = mens_bus_select(&s, s.write, candidate, m.reg);
+    mens_acc_phase(&high, high.acc_front.value, m.reg, data);
+    uint8_t held = high.acc.value;
+    printf("acc first=%u candidate=%u high=%u\n", (unsigned)m.reg,
+           (unsigned)candidate, (unsigned)held);
+    assert(held == expected && high.acc_front.value == expected);
+    assert(s.add.bits[7].carry.out == (reg + addend > 255));
+
+    MensPhase low = mens_clock(false, true);
+    mens_acc_phase(&low, high.acc_front.value, held, data);
+    assert(low.acc_front.value == candidate && low.acc.value == expected);
+    // 低い間に書き込みを取り消すと、前段の候補も消える。
+    mens_acc_phase(&low, low.acc_front.value, held, mens_bus_select(&s, false, candidate, held));
+    mens_acc_phase(&high, low.acc_front.value, low.acc.value, data);
+    assert(high.acc_front.value == expected && high.acc.value == expected);
+    assert(mens_step(&m, &s) && m.reg == candidate);
+    printf("acc cancelled=%u next=%u\n", (unsigned)high.acc.value, (unsigned)m.reg);
+}
+
 int main(void)
 {
+    check_acc_feedback(2, 3, 5);
+    check_acc_feedback(255, 1, 0);
     check_selection();
     check_flags();
     const uint8_t program[] = {1,2, 2,3, 3,0, 5,0, 7,16, 9,1, 6,0, 8,6, 4,0};
