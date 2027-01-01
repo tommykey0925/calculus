@@ -48,7 +48,7 @@ typedef struct {
     NexusGate inverted[sizeof(size_t) * 8];
     MensRowChoice path[sizeof(size_t) * 8];
     // 固定部、番地の各桁、作業メモリの各番地の順に上限を確保する。
-    NexusGate gates[512 + 18 * sizeof(size_t) * 8 + (18 + 24) * 256];
+    NexusGate gates[512 + 18 * sizeof(size_t) * 8 + 8 * 16 + (10 + 24) * 256];
     size_t count, cells, work_start;
     size_t opcode_address, operand_address, sequential;
     bool aligned, below_size, target_valid;
@@ -95,12 +95,12 @@ static inline bool mens_either(MensSignals *s, bool a, bool b)
 
 // pattern は固定配線。各桁でラッチの正出力か反転出力を使う。
 static inline bool mens_match_n(MensSignals *s, const MemoriaStep *bus, unsigned pattern,
-                                bool enable, unsigned width)
+                                bool enable, unsigned first, unsigned end)
 {
     bool match_n = false;
-    for (unsigned i = 0; i < width; ++i) {
+    for (unsigned i = first; i < end; ++i) {
         const MemoriaCell *bit = &bus->bits[i];
-        bool match = i ? mens_invert(s, match_n) : enable;
+        bool match = i == first ? enable : mens_invert(s, match_n);
         match_n = mens_gate(s, match, (pattern & (1u << i)) ? bit->q.out : bit->not_q.out);
     }
     return match_n;
@@ -108,7 +108,7 @@ static inline bool mens_match_n(MensSignals *s, const MemoriaStep *bus, unsigned
 
 static inline bool mens_matches(MensSignals *s, const MemoriaStep *bus, unsigned pattern)
 {
-    return mens_invert(s, mens_match_n(s, bus, pattern, true, 8));
+    return mens_invert(s, mens_match_n(s, bus, pattern, true, 0, 8));
 }
 
 // 接続した番地の選択を二つずつまとめる。余った1本は次の段に直結する。
@@ -116,8 +116,11 @@ static inline bool mens_select_work(MensSignals *s)
 {
     bool inactive[256];
     s->work_start = s->count;
+    bool upper = false;
     for (unsigned i = 0; i < s->cells; ++i) {
-        inactive[i] = mens_match_n(s, &s->operand, i, s->decode[9], 8);
+        if (i % 16 == 0)
+            upper = mens_invert(s, mens_match_n(s, &s->operand, i, s->decode[9], 4, 8));
+        inactive[i] = mens_match_n(s, &s->operand, i, upper, 0, 4);
         s->select_n[i] = inactive[i];
         s->select[i] = mens_invert(s, inactive[i]);
     }
@@ -363,7 +366,7 @@ static inline bool mens_step(Mens *m, MensSignals *s)
     bool *d = s->decode;
     bool known = false;
     for (unsigned i = 1; i <= 9; ++i) {
-        d[i] = mens_invert(s, mens_match_n(s, &s->opcode, i, enabled, 4));
+        d[i] = mens_invert(s, mens_match_n(s, &s->opcode, i, enabled, 0, 4));
         known = mens_either(s, known, d[i]);
     }
     bool unknown_n = mens_gate(s, s->fetch, mens_invert(s, known));
