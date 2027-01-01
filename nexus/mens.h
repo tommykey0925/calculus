@@ -66,17 +66,29 @@ static inline bool mens_matches(MensSignals *s, uint8_t bus, unsigned pattern)
     return match;
 }
 
-static inline bool mens_choose(MensSignals *s, bool select, bool a, bool b)
+typedef struct {
+    bool direct, inverted;
+} MensSelect;
+
+// 選択信号とその反転を全桁に配る。
+static inline MensSelect mens_select_lines(MensSignals *s, bool select)
 {
-    bool left = mens_gate(s, select, a);
-    return mens_gate(s, left, mens_gate(s, mens_invert(s, select), b));
+    return (MensSelect){select, mens_invert(s, select)};
+}
+
+static inline bool mens_choose(MensSignals *s, MensSelect lines, bool a, bool b)
+{
+    bool left = mens_gate(s, lines.direct, a);
+    bool right = mens_gate(s, lines.inverted, b);
+    return mens_gate(s, left, right);
 }
 
 static inline uint8_t mens_bus_select(MensSignals *s, bool select, uint8_t a, uint8_t b)
 {
     uint8_t result = 0;
+    MensSelect lines = mens_select_lines(s, select);
     for (unsigned mask = 1; mask <= 128; mask <<= 1)
-        if (mens_choose(s, select, (a & mask) != 0, (b & mask) != 0))
+        if (mens_choose(s, lines, (a & mask) != 0, (b & mask) != 0))
             result |= (uint8_t)mask;
     return result;
 }
@@ -86,6 +98,8 @@ static inline size_t mens_next_address(MensSignals *s, size_t pc, bool done)
 {
     size_t result = 0;
     bool carry = true;
+    MensSelect branch = mens_select_lines(s, s->take);
+    MensSelect advance = mens_select_lines(s, done);
     for (size_t mask = 1; mask; mask <<= 1) {
         bool old = (pc & mask) != 0, sum = old;
         if (mask != 1) {
@@ -94,8 +108,8 @@ static inline size_t mens_next_address(MensSignals *s, size_t pc, bool done)
             sum = mens_gate(s, left, mens_gate(s, carry, pair));
             carry = mens_invert(s, pair);
         }
-        bool target = mens_choose(s, s->take, (s->operand.value & mask) != 0, sum);
-        if (mens_choose(s, done, target, old))
+        bool target = mens_choose(s, branch, (s->operand.value & mask) != 0, sum);
+        if (mens_choose(s, advance, target, old))
             result |= mask;
     }
     return result;
@@ -153,7 +167,7 @@ static inline bool mens_step(Mens *m, MensSignals *s)
     done = mens_either(s, done, mens_either(s, s->store, halt));
     done = mens_either(s, done, mens_either(s, s->display, s->emit));
     m->address = mens_next_address(s, pc, done);
-    m->waiting = mens_choose(s, input, wait, m->waiting);
+    m->waiting = mens_choose(s, mens_select_lines(s, input), wait, m->waiting);
     m->input_ready = mens_both(s, m->input_ready, mens_invert(s, s->read));
     m->halted = mens_either(s, m->halted, mens_either(s, unknown, halt));
     s->cells = !m->work ? 0 : m->work_size < 256 ? m->work_size : 256;
