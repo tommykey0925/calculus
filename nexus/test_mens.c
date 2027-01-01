@@ -120,6 +120,27 @@ static void compare(Mens *m, struct imago *ref, bool log)
     assert(s.zero == (reg == 0));
     assert(s.add.sum == (uint8_t)(reg + value));
     assert(s.add.bits[7].carry.out == (reg + value > 255));
+    // 偶数番地の2バイト目は最下位が1。第1桁から借りを追う。
+    const NexusGate *target = limit + 6 * (sizeof pc * 8 - 1) + 7;
+    for (size_t bit = 1; bit < sizeof pc * 8; ++bit) {
+        size_t mask = SIZE_MAX >> (sizeof pc * 8 - 1 - bit);
+        bool borrow = ((value | 1u) & mask) < (ref->size & mask);
+        const NexusGate *size_n = &limit[6 * bit - 1];
+        assert(size_n->out == !((ref->size >> bit) & 1));
+        if (bit < 8) {
+            assert(target[0].a == s.operand.bits[bit].not_q.out);
+            assert(target[1].a == s.operand.bits[bit].q.out);
+            assert(target[1].b == size_n->out);
+            target += 4;
+        } else {
+            assert(target[1].a == size_n->out);
+            target += 2;
+        }
+        assert(target[-1].out == borrow);
+    }
+    assert(target[0].a == s.operand.bits[0].not_q.out && target[0].b == target[-1].out);
+    assert(target[1].out == s.target_valid);
+    assert(s.target_valid == (!(value & 1) && value + 2 <= ref->size));
     assert(s.take == (done && (op == 8 || (op == 7 && !reg))));
     assert(s.write == (done && (op == 1 || op == 2 || op == 5)));
     assert(s.store == (done && op == 9));
@@ -142,6 +163,35 @@ static void compare(Mens *m, struct imago *ref, bool log)
                s.store, m->halted, mens_gates(&s));
 }
 
+static void check_branches(void)
+{
+    uint8_t code[512] = {0};
+    const size_t lengths[] = {4, 5, 255, 256, 512};
+    for (size_t i = 0; i < sizeof lengths / sizeof lengths[0]; ++i) {
+        size_t size = lengths[i];
+        for (unsigned mode = 0; mode < 3; ++mode) {
+            code[2] = mode == 2 ? 8 : 7;
+            for (unsigned target = 0; target < 256; ++target) {
+                code[3] = (uint8_t)target;
+                Mens m = {.memory=code, .size=size, .address=2, .reg=mode == 1,
+                          .waiting=true, .input_ready=true};
+                struct imago r = imago_load(code, size);
+                r.address = m.address;
+                r.reg = m.reg;
+                r.waiting = r.input_ready = true;
+                r.output = NULL;
+                compare(&m, &r, false);
+                bool valid = target % 2 == 0 && target + 2 <= size;
+                assert(m.address == (valid ? (mode == 1 ? 4 : target) : 2));
+                assert(m.waiting && m.input_ready && !m.halted && m.reg == (mode == 1));
+                if (target == 254 && (size == 255 || size == 256))
+                    printf("size=%zu op=%u reg=%u target=%u next=%zu\n",
+                           size, (unsigned)code[2], (unsigned)m.reg, target, m.address);
+            }
+        }
+    }
+}
+
 static void check_selection(void)
 {
     const size_t width = sizeof(size_t) * 8;
@@ -159,7 +209,7 @@ static void check_selection(void)
         if (!i)
             printf("address=%zu bus=%zu\n", address, s.count);
         // 保持はラッチに任せ、選択は分岐先と順次番地の1組だけ。
-        assert(address == 1 + 8 * (width - 1) + 1 + 3 * width);
+        assert(address == 1 + 8 * (width - 1) + 1 + 3 * 8 + 2 * (width - 8));
         assert(s.count == 1 + 3 * 8);
         assert(s.gates[0].a == take && s.gates[0].b == take);
         for (unsigned bit = 0; bit < 8; ++bit) {
@@ -300,6 +350,7 @@ int main(void)
         compare(&m, &r, false);
     }
     check_decode();
+    check_branches();
     // 奇数開始を直接与え、値の番地が上位バイトへ繰り上がる場合を調べる。
     const uint8_t edge[257] = {[255]=1, [256]=42};
     const size_t starts[] = {255, 256, 257, SIZE_MAX};
