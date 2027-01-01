@@ -70,8 +70,37 @@ static void compare(Mens *m, struct imago *ref, bool log)
                s.store, m->halted, mens_gates(&s));
 }
 
+static void check_selection(void)
+{
+    const size_t width = sizeof(size_t) * 8;
+    for (unsigned i = 0; i < 4; ++i) {
+        bool take = (i & 1) != 0, done = (i & 2) != 0;
+        MensSignals s = {.take = take};
+        s.operand.value = 42;
+        size_t next = mens_next_address(&s, 254, done);
+        assert(next == (done ? (take ? 42 : 256) : 254));
+        size_t address = s.count;
+        s.count = 0;
+        uint8_t data = mens_bus_select(&s, take, 0x55, 0xaa);
+        assert(data == (take ? 0x55 : 0xaa));
+        if (!i)
+            printf("address=%zu bus=%zu\n", address, s.count);
+        // 番地は加算の5個×上位桁数と、選択2組。各組は反転1個と各桁3個。
+        assert(address == 5 * (width - 1) + 2 * (1 + 3 * width));
+        assert(s.count == 1 + 3 * 8);
+        assert(s.gates[0].a == take && s.gates[0].b == take);
+        for (unsigned bit = 0; bit < 8; ++bit) {
+            const NexusGate *g = &s.gates[1 + 3 * bit];
+            assert(g[0].a == take && g[1].a == s.gates[0].out);
+            assert(g[2].a == g[0].out && g[2].b == g[1].out);
+            assert(g[2].out == ((data >> bit) & 1));
+        }
+    }
+}
+
 int main(void)
 {
+    check_selection();
     const uint8_t program[] = {1,2, 2,3, 3,0, 5,0, 7,16, 9,1, 6,0, 8,6, 4,0};
     uint8_t a[4] = {1,2,3,4}, b[4] = {1,2,3,4};
     Mens m = {.memory=program, .size=sizeof program, .work=a, .work_size=4, .output=tmpfile()};
