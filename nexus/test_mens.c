@@ -5,15 +5,34 @@
 
 static unsigned steps, seen;
 
+static void check_flag(const MemoriaCell *bit, bool old, bool enable, bool value)
+{
+    assert(bit->set_n.b == enable && bit->reset_n.b == enable);
+    assert(bit->set_n.out == !(enable && value));
+    assert(bit->reset_n.out == !(enable && !value));
+    assert(bit->first_not_q == !(bit->reset_n.out && old));
+    assert(bit->q.out == value && bit->not_q.out == !value);
+    assert(bit->q.b == bit->not_q.out && bit->not_q.b == bit->q.out);
+}
+
 static void compare(Mens *m, struct imago *ref, bool log)
 {
     size_t pc = ref->address;
     uint8_t reg = ref->reg;
     bool fetched = !ref->halted && ref->memory && pc < ref->size && ref->size - pc >= 2;
+    bool waiting = ref->waiting, ready = ref->input_ready, halted = ref->halted;
+    bool input = fetched && ref->memory[pc] == 5 && ref->memory[pc + 1] == 0;
     MensSignals s;
     bool done = mens_step(m, &s);
     struct imago_trace trace;
     assert(done == imago_step(ref, &trace));
+    check_flag(&s.waiting, waiting, input, ref->waiting);
+    check_flag(&s.input_ready, ready, input && ready, ref->input_ready);
+    check_flag(&s.halted, halted, !halted && ref->halted, ref->halted);
+    if (log && (input || ref->halted))
+        printf("pc=%zu fetch=%d enable=%d%d%d q=%d%d%d\n", pc, s.fetch,
+               s.waiting.set_n.b, s.input_ready.set_n.b, s.halted.set_n.b,
+               s.waiting.q.out, s.input_ready.q.out, s.halted.q.out);
     assert(m->address == ref->address && m->reg == ref->reg);
     for (size_t i = 0; i < sizeof pc * 8; ++i) {
         const MemoriaCell *bit = &s.address[i / 8].bits[i % 8];
@@ -24,7 +43,7 @@ static void compare(Mens *m, struct imago *ref, bool log)
         assert(bit->q.out == expected && bit->not_q.out == !expected);
         assert(bit->q.b == bit->not_q.out && bit->not_q.b == bit->q.out);
     }
-    assert(mens_gates(&s) == s.count + 72 + 32 * (3 + s.cells + sizeof pc));
+    assert(mens_gates(&s) == s.count + 72 + 3 * 4 + 32 * (3 + s.cells + sizeof pc));
     if (pc == 254 || (log && m->waiting) || (!fetched && m->halted)) {
         const MemoriaCell *bit = &s.address[1].bits[0];
         printf("pc=%zu->%zu done=%d bit8 set_n=%d reset_n=%d q=%d\n",
@@ -149,9 +168,36 @@ static void check_decode(void)
     }
 }
 
+static void check_flags(void)
+{
+    uint8_t code[] = {5,0, 4,0, 1,99};
+    Mens m = {.memory=code, .size=sizeof code};
+    struct imago r = imago_load(code, sizeof code);
+    r.output = NULL;
+    compare(&m, &r, true);
+    compare(&m, &r, true);
+    m.input = r.input = 65;
+    m.input_ready = r.input_ready = true;
+    compare(&m, &r, true);
+    assert(m.reg == 65 && m.address == 2);
+    m.input_ready = r.input_ready = true;
+    compare(&m, &r, true);
+    compare(&m, &r, true);
+    assert(m.halted && m.input_ready && m.address == 4 && m.reg == 65);
+
+    code[0] = 0;
+    m = (Mens){.memory=code, .size=sizeof code};
+    r = imago_load(code, sizeof code);
+    r.output = r.errors = NULL;
+    compare(&m, &r, true);
+    compare(&m, &r, true);
+    assert(m.halted && m.address == 0);
+}
+
 int main(void)
 {
     check_selection();
+    check_flags();
     const uint8_t program[] = {1,2, 2,3, 3,0, 5,0, 7,16, 9,1, 6,0, 8,6, 4,0};
     uint8_t a[4] = {1,2,3,4}, b[4] = {1,2,3,4};
     Mens m = {.memory=program, .size=sizeof program, .work=a, .work_size=4, .output=tmpfile()};

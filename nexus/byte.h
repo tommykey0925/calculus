@@ -41,20 +41,26 @@ typedef struct {
     uint8_t value;
 } MemoriaStep;
 
+static inline MemoriaCell memoria_cell(bool old, bool data, bool enable)
+{
+    MemoriaCell c;
+    c.set_n = nexus_nand(data, enable);
+    c.reset_n = nexus_nand(c.set_n.out, enable);
+    // 前回の出力から帰還を一周させ、反転出力を確定する。
+    c.first_not_q = nexus_nand(c.reset_n.out, old).out;
+    c.q = nexus_nand(c.set_n.out, c.first_not_q);
+    c.not_q = nexus_nand(c.reset_n.out, c.q.out);
+    c.q = nexus_nand(c.set_n.out, c.not_q.out);
+    return c;
+}
+
 static inline MemoriaStep memoria_step(uint8_t old, uint8_t data, bool enable)
 {
     MemoriaStep next = {0};
     for (unsigned i = 0; i < 8; ++i) {
         unsigned mask = 1u << i;
-        MemoriaCell *c = &next.bits[i];
-        c->set_n = nexus_nand((data & mask) != 0, enable);
-        c->reset_n = nexus_nand(c->set_n.out, enable);
-        // 前回の出力から帰還を一周させ、反転出力を確定する。
-        c->first_not_q = nexus_nand(c->reset_n.out, (old & mask) != 0).out;
-        c->q = nexus_nand(c->set_n.out, c->first_not_q);
-        c->not_q = nexus_nand(c->reset_n.out, c->q.out);
-        c->q = nexus_nand(c->set_n.out, c->not_q.out);
-        if (c->q.out)
+        next.bits[i] = memoria_cell((old & mask) != 0, (data & mask) != 0, enable);
+        if (next.bits[i].q.out)
             next.value |= (uint8_t)mask;
     }
     return next;

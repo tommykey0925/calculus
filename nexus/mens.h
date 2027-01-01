@@ -21,6 +21,7 @@ typedef struct {
     size_t count, cells;
     bool fetch, decode[10], zero, take, read, write, display, emit, store;
     MemoriaStep opcode, operand;
+    MemoriaCell waiting, input_ready, halted;
     MensAddition add;
     MemoriaStep acc, address[sizeof(size_t)], work[256];
     bool select[256];
@@ -28,7 +29,7 @@ typedef struct {
 
 static inline size_t mens_gates(const MensSignals *s)
 {
-    return s->count + 72 + 32 * (3 + sizeof(size_t) + s->cells);
+    return s->count + 72 + 3 * 4 + 32 * (3 + sizeof(size_t) + s->cells);
 }
 
 static inline bool mens_gate(MensSignals *s, bool a, bool b)
@@ -157,7 +158,6 @@ static inline bool mens_step(Mens *m, MensSignals *s)
     bool halt = mens_both(s, plain, d[4]);
     bool input = mens_both(s, plain, d[5]);
     s->read = mens_both(s, input, m->input_ready);
-    bool wait = mens_both(s, input, mens_invert(s, m->input_ready));
     bool decimal = mens_both(s, plain, d[3]);
     bool raw = mens_both(s, plain, d[6]);
     bool sent = false;
@@ -182,9 +182,13 @@ static inline bool mens_step(Mens *m, MensSignals *s)
     done = mens_either(s, done, mens_either(s, s->store, halt));
     done = mens_either(s, done, mens_either(s, s->display, s->emit));
     m->address = mens_next_address(s, pc, done);
-    m->waiting = mens_choose(s, mens_select_lines(s, input), wait, m->waiting);
-    m->input_ready = mens_both(s, m->input_ready, mens_invert(s, s->read));
-    m->halted = mens_either(s, m->halted, mens_either(s, unknown, halt));
+    // 未読を消す前の値で、同じ入力命令が待機するかを決める。
+    s->waiting = memoria_cell(m->waiting, mens_invert(s, m->input_ready), input);
+    s->input_ready = memoria_cell(m->input_ready, false, s->read);
+    s->halted = memoria_cell(m->halted, true, mens_either(s, unknown, halt));
+    m->waiting = s->waiting.q.out;
+    m->input_ready = s->input_ready.q.out;
+    m->halted = s->halted.q.out;
     s->cells = !m->work ? 0 : m->work_size < 256 ? m->work_size : 256;
     for (unsigned i = 0; i < s->cells; ++i) {
         s->select[i] = mens_both(s, s->store, mens_matches(s, &s->operand, i));
