@@ -21,11 +21,16 @@ typedef struct {
     uint16_t left, right, left_n, right_n, out;
 } MensRowChoice;
 
-// 同じ番地回路とレジスタをクロックの各レベルで観測した記録。
+typedef struct {
+    MemoriaCell front, output;
+} MensFlag;
+
+// 同じ回路をクロックの各レベルで観測した記録。
 typedef struct {
     NexusGate clock_n, load_n, load;
     MemoriaStep input_stage[sizeof(size_t)], address[sizeof(size_t)];
     MemoriaStep acc_front, acc;
+    MensFlag waiting, input_ready;
     size_t front, output;
 } MensPhase;
 
@@ -59,7 +64,7 @@ typedef struct {
 static inline size_t mens_gates(const MensSignals *s)
 {
     size_t choices = s->rows ? s->rows - 1 : 0;
-    return s->levels + 48 * choices + s->count + 3 + 72 + 3 * 4
+    return s->levels + 48 * choices + s->count + 3 + 72 + 5 * 4
            + 32 * (4 + 2 * sizeof(size_t) + s->cells);
 }
 
@@ -231,6 +236,24 @@ static inline size_t mens_address_input(MensSignals *s, bool done)
     return result;
 }
 
+typedef struct {
+    bool wait, ready;
+} MensInputNext;
+
+static inline MensInputNext mens_input_next(MensSignals *s, MensSelect input, bool waiting, bool ready)
+{
+    bool wait = mens_choose(s, input, mens_invert(s, ready), waiting);
+    return (MensInputNext){wait, mens_both(s, input.inverted, ready)};
+}
+
+static inline MensFlag mens_flag_phase(const MensPhase *p, bool front, bool value, bool data)
+{
+    MensFlag flag;
+    flag.front = memoria_cell(front, data, p->clock_n.out);
+    flag.output = memoria_cell(value, flag.front.q.out, p->clock_n.a);
+    return flag;
+}
+
 static inline void mens_acc_phase(MensPhase *p, uint8_t front, uint8_t reg, uint8_t data)
 {
     p->acc_front = memoria_step(front, data, p->clock_n.out);
@@ -328,8 +351,11 @@ static inline bool mens_step(Mens *m, MensSignals *s)
     s->cells = !m->work ? 0 : m->work_size < 256 ? m->work_size : 256;
     s->store = mens_select_work(s);
     bool halt = mens_both(s, plain, d[4]);
-    bool input = mens_both(s, plain, d[5]);
-    s->read = mens_both(s, input, m->input_ready);
+    // 有効な LEGE の反転を待機と未読で共用する。
+    bool input_n = mens_gate(s, plain, d[5]);
+    MensSelect input = {mens_invert(s, input_n), input_n};
+    s->read = mens_both(s, input.direct, m->input_ready);
+    MensInputNext flags = mens_input_next(s, input, m->waiting, m->input_ready);
     bool decimal = mens_both(s, plain, d[3]);
     bool raw = mens_both(s, plain, d[6]);
     bool sent = false;
@@ -357,15 +383,20 @@ static inline bool mens_step(Mens *m, MensSignals *s)
     // 前の立ち上がりで両段が同じ値になったところから始める。
     mens_address_phase(&s->low, pc, pc, next);
     mens_acc_phase(&s->low, m->reg, m->reg, data);
+    s->low.waiting = mens_flag_phase(&s->low, m->waiting, m->waiting, flags.wait);
+    s->low.input_ready = mens_flag_phase(&s->low, m->input_ready, m->input_ready, flags.ready);
     s->high = mens_clock(true, s->fetch);
+    s->high.waiting = mens_flag_phase(&s->high, s->low.waiting.front.q.out,
+                                      s->low.waiting.output.q.out, flags.wait);
+    s->high.input_ready = mens_flag_phase(&s->high, s->low.input_ready.front.q.out,
+                                          s->low.input_ready.output.q.out, flags.ready);
     mens_acc_phase(&s->high, s->low.acc_front.value, s->low.acc.value, data);
     s->acc = s->high.acc;
     mens_address_phase(&s->high, s->low.front, s->low.output, next);
     m->address = s->high.output;
-    // 未読を消す前の値で、同じ入力命令が待機するかを決める。
-    s->waiting = memoria_cell(m->waiting, mens_invert(s, m->input_ready), input);
-    s->input_ready = memoria_cell(m->input_ready, false, s->read);
     s->halted = memoria_cell(m->halted, true, mens_either(s, unknown, halt));
+    s->waiting = s->high.waiting.output;
+    s->input_ready = s->high.input_ready.output;
     m->waiting = s->waiting.q.out;
     m->input_ready = s->input_ready.q.out;
     m->halted = s->halted.q.out;
