@@ -98,6 +98,42 @@ static void check_selection(void)
     }
 }
 
+static void check_decode(void)
+{
+    const uint8_t code[] = {9, 3};
+    uint8_t work[256] = {0};
+    const size_t sizes[] = {0, 4, 256};
+    size_t total[3];
+    MensSignals s;
+    for (unsigned i = 0; i < 3; ++i) {
+        Mens m = {.memory=code, .size=sizeof code, .work=work, .work_size=sizes[i]};
+        bool done = mens_step(&m, &s);
+        assert(done == (sizes[i] > 3));
+        total[i] = mens_gates(&s);
+        printf("cells=%zu gates=%zu control=%zu\n", sizes[i], total[i], s.count);
+    }
+    // 各番地は8桁の一致、書き込み許可、記憶の分だけ増える。
+    for (unsigned i = 1; i < 3; ++i)
+        assert(total[i] - total[0] == sizes[i] * (8 * 2 + 2 + 32));
+
+    // 末尾の256番地分を、ラッチの出力から選択信号までたどる。
+    assert(s.count >= 256 * 18);
+    const NexusGate *g = s.gates + (s.count - 256 * 18);
+    for (unsigned i = 0; i < 256; ++i) {
+        bool match = true;
+        for (unsigned bit = 0; bit < 8; ++bit, g += 2) {
+            const MemoriaCell *cell = &s.operand.bits[bit];
+            assert(g[0].a == match);
+            assert(g[0].b == ((i & (1u << bit)) ? cell->q.out : cell->not_q.out));
+            assert(g[1].a == g[0].out && g[1].b == g[0].out);
+            match = g[1].out;
+        }
+        assert(g[0].a == s.store && g[0].b == match);
+        assert(g[1].out == s.select[i]);
+        g += 2;
+    }
+}
+
 int main(void)
 {
     check_selection();
@@ -164,4 +200,5 @@ int main(void)
         compare(&m, &r, false);
     }
     printf("steps=%u completed_mask=%03X\n", steps, seen);
+    check_decode();
 }
