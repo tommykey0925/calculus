@@ -13,7 +13,7 @@ static void test_bounds(void)
     machine.address = 6;
     assert(imago_fetch(&machine, &ins));
     assert(ins.opcode == 4 && ins.value == 0);
-    const size_t invalid[] = {7, 8, SIZE_MAX};
+    const size_t invalid[] = {1, 7, 8, SIZE_MAX};
     for (size_t i = 0; i < sizeof invalid / sizeof invalid[0]; ++i) {
         machine.address = invalid[i];
         assert(!imago_fetch(&machine, &ins));
@@ -22,7 +22,7 @@ static void test_bounds(void)
     }
     machine = imago_load(NULL, 0);
     assert(!imago_fetch(&machine, &ins));
-    puts("末尾・残り1バイト・範囲外・空のメモリを確認");
+    puts("奇数開始・末尾・範囲外・空のメモリを確認");
 }
 
 static void check_step(struct imago *machine, size_t next, uint8_t result)

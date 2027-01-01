@@ -19,49 +19,44 @@ static void compare(Mens *m, struct imago *ref, bool log)
 {
     size_t pc = ref->address;
     uint8_t reg = ref->reg;
-    bool fetched = !ref->halted && ref->memory && pc < ref->size && ref->size - pc >= 2;
+    bool fetched = !ref->halted && ref->memory && pc % 2 == 0 && pc < ref->size && ref->size - pc >= 2;
     bool waiting = ref->waiting, ready = ref->input_ready, halted = ref->halted;
     bool input = fetched && ref->memory[pc] == 5 && ref->memory[pc + 1] == 0;
+    struct instruction ins = {11, 12};
+    assert(imago_fetch(ref, &ins) == fetched);
+    if (!fetched)
+        assert(ins.opcode == 11 && ins.value == 12);
     MensSignals s;
     bool done = mens_step(m, &s);
-    if (pc >= 255 && log)
+    if (pc >= 254 && log)
         printf("start=%zu fetch=%d bytes=%02X %02X gates=%zu\n", pc, s.fetch,
                (unsigned)s.opcode.value, (unsigned)s.operand.value, mens_gates(&s));
     // 配列の長さに関係なく、最初の3ゲートは接続と停止だけを見る。
     assert(s.gates[2].out == (ref->memory && !halted));
     if ((pc >= 255 && log) || !ref->size || !ref->memory || halted)
-        printf("active=%d no_wrap=%d below_size=%d fetch=%d enable=%d%d\n",
-               s.gates[2].out, s.no_wrap, s.below_size, s.fetch,
+        printf("active=%d aligned=%d below_size=%d fetch=%d enable=%d%d\n",
+               s.gates[2].out, s.aligned, s.below_size, s.fetch,
                s.opcode.bits[0].set_n.b, s.operand.bits[0].set_n.b);
-    // 奇数選択の反転を2バイト目の最下位に使う。
     assert(s.gates[3].a == (pc & 1) && s.gates[3].b == (pc & 1));
-    assert(s.gates[3].out == ((pc + 1) & 1));
-    assert(s.opcode_address == pc && s.operand_address == pc + 1);
+    assert(s.gates[3].out == s.aligned && s.aligned == !(pc & 1));
+    assert(s.opcode_address == pc && s.operand_address == (pc | 1));
     assert(s.sequential == pc + 2);
-    assert(s.no_wrap == (pc != SIZE_MAX));
-    assert(s.below_size == (pc + 1 < ref->size));
-    const NexusGate *limit = s.gates + 4 + 8 * (sizeof pc * 8 - 1);
-    assert(limit[0].out == s.no_wrap);
-    size_t low = 1;
-    for (size_t bit = 0; bit < sizeof pc * 8; ++bit) {
-        bool borrow = ((pc + 1) & low) < (ref->size & low);
-        assert(limit[2 + 6 * bit].out == borrow);
-        low = (low << 1) | 1;
-    }
-    assert(limit[6 * (sizeof pc * 8 - 1) + 6].out == fetched);
+    assert(s.below_size == ((pc | 1) < ref->size));
+    const NexusGate *limit = s.gates + 4 + 5 * (sizeof pc * 8 - 1);
     for (size_t bit = 1; bit < sizeof pc * 8; ++bit) {
-        const NexusGate *g = &s.gates[4 + 8 * (bit - 1)];
-        assert(g[5].a == (pc & 1) && g[5].b == g[3].out);
-        assert(g[6].a == s.gates[3].out && g[6].b == ((pc >> bit) & 1));
-        assert(g[7].a == g[5].out && g[7].b == g[6].out);
-        assert(g[7].out == ((s.operand_address >> bit) & 1));
+        const NexusGate *g = &s.gates[4 + 5 * (bit - 1)];
+        assert(g[3].out == ((s.sequential >> bit) & 1));
+        size_t low = SIZE_MAX >> (sizeof pc * 8 - 1 - bit);
+        bool borrow = ((pc | 1) & low) < (ref->size & low);
+        assert(limit[6 * bit - 1].out == borrow);
     }
+    assert(limit[6 * (sizeof pc * 8 - 1) + 3].out == fetched);
     for (unsigned bit = 0; bit < 8; ++bit) {
         check_flag(&s.opcode.bits[bit], false, fetched, fetched && ((ref->memory[pc] >> bit) & 1));
         check_flag(&s.operand.bits[bit], false, fetched, fetched && ((ref->memory[pc + 1] >> bit) & 1));
     }
-    if (pc >= 255 && log)
-        printf("ports=%zu,%zu sequential=%zu\n", s.opcode_address, s.operand_address, s.sequential);
+    if (pc >= 254 && log)
+        printf("row=%zu aligned=%d sequential=%zu\n", s.row, s.aligned, s.sequential);
     struct imago_trace trace = {42, 44, {1, 7}, 3, 7, true, true};
     assert(done == imago_step(ref, &trace));
     check_flag(&s.waiting, waiting, input, ref->waiting);
@@ -81,7 +76,13 @@ static void compare(Mens *m, struct imago *ref, bool log)
         assert(bit->q.out == expected && bit->not_q.out == !expected);
         assert(bit->q.b == bit->not_q.out && bit->not_q.b == bit->q.out);
     }
-    assert(mens_gates(&s) == s.count + 72 + 3 * 4 + 32 * (3 + s.cells + sizeof pc));
+    size_t rows = ref->memory ? ref->size / 2 : 0;
+    size_t levels = 0;
+    for (size_t n = rows; n > 1; n = (n + 1) / 2)
+        ++levels;
+    assert(s.levels == levels);
+    size_t supply = levels + (rows ? rows - 1 : 0) * 48;
+    assert(mens_gates(&s) == s.count + supply + 72 + 3 * 4 + 32 * (3 + s.cells + sizeof pc));
     if (pc == 254 || (log && m->waiting) || (!fetched && m->halted)) {
         const MemoriaCell *bit = &s.address[1].bits[0];
         printf("pc=%zu->%zu done=%d bit8 set_n=%d reset_n=%d q=%d\n",
@@ -108,6 +109,11 @@ static void compare(Mens *m, struct imago *ref, bool log)
         assert(g.out == !(g.a && g.b));
     }
     if (!fetched) {
+        assert(m->address == pc && m->reg == reg && m->halted == halted);
+        assert(m->waiting == waiting && m->input_ready == ready);
+        assert(trace.address == 42 && trace.next_address == 44);
+        assert(trace.ins.opcode == 1 && trace.ins.value == 7);
+        assert(trace.reg == 3 && trace.next_reg == 7 && trace.displayed && trace.halted);
         assert(!done && !s.write && !s.store && !s.take);
         for (unsigned i = 1; i <= 9; ++i)
             assert(!s.decode[i]);
@@ -123,11 +129,11 @@ static void compare(Mens *m, struct imago *ref, bool log)
     assert(s.add.sum == (uint8_t)(reg + value));
     assert(s.add.bits[7].carry.out == (reg + value > 255));
     // 偶数番地の2バイト目は最下位が1。第1桁から借りを追う。
-    const NexusGate *target = limit + 6 * (sizeof pc * 8 - 1) + 7;
+    const NexusGate *target = limit + 6 * (sizeof pc * 8 - 1) + 4;
     for (size_t bit = 1; bit < sizeof pc * 8; ++bit) {
         size_t mask = SIZE_MAX >> (sizeof pc * 8 - 1 - bit);
         bool borrow = ((value | 1u) & mask) < (ref->size & mask);
-        const NexusGate *size_n = &limit[6 * bit - 1];
+        const NexusGate *size_n = &limit[6 * bit - 4];
         assert(size_n->out == !((ref->size >> bit) & 1));
         if (bit < 8) {
             assert(target[0].a == s.operand.bits[bit].not_q.out);
@@ -300,7 +306,7 @@ static void check_selection(void)
         if (!i)
             printf("address=%zu bus=%zu\n", address, s.count);
         // 保持はラッチに任せ、選択は分岐先と順次番地の1組だけ。
-        assert(address == 1 + 8 * (width - 1) + 1 + 3 * 8 + 2 * (width - 8));
+        assert(address == 1 + 5 * (width - 1) + 1 + 3 * 8 + 2 * (width - 8));
         assert(s.count == 1 + 3 * 8);
         assert(s.gates[0].a == take && s.gates[0].b == take);
         for (unsigned bit = 0; bit < 8; ++bit) {
@@ -309,6 +315,40 @@ static void check_selection(void)
             assert(g[2].a == g[0].out && g[2].b == g[1].out);
             assert(g[2].out == ((data >> bit) & 1));
         }
+    }
+}
+
+static void check_rows(void)
+{
+    uint8_t code[261];
+    for (size_t i = 0; i < sizeof code; ++i)
+        code[i] = (uint8_t)(i * 37 + i / 256);
+    for (size_t pc = 0; pc < sizeof code; ++pc) {
+        Mens m = {.memory=code, .size=sizeof code, .address=pc};
+        MensSignals s;
+        mens_step(&m, &s);
+        assert(s.fetch == (pc % 2 == 0 && pc < 260));
+        if (!s.fetch)
+            continue;
+        assert(s.row == pc / 2);
+        uint16_t word = (uint16_t)((unsigned)code[pc] << 8 | code[pc + 1]);
+        for (size_t bit = 0; bit < s.levels; ++bit) {
+            const MensRowChoice *p = &s.path[bit];
+            assert(p->used == (s.row < 128 || bit == 0 || bit == 7));
+            if (!p->used)
+                continue;
+            bool right = ((s.row >> bit) & 1) != 0;
+            assert(s.inverted[bit].a == right && s.inverted[bit].b == right);
+            assert(s.inverted[bit].out == !right);
+            assert((right ? p->right : p->left) == word);
+            assert(p->left_n == (right ? UINT16_MAX : (uint16_t)~word));
+            assert(p->right_n == (right ? (uint16_t)~word : UINT16_MAX));
+            assert(p->out == word);
+        }
+        assert(s.opcode.value == code[pc] && s.operand.value == code[pc + 1]);
+        if (pc == 256)
+            printf("start=%zu row=%zu word=%04X levels=%zu gates=%zu\n",
+                   pc, s.row, (unsigned)s.path[7].out, s.levels, mens_gates(&s));
     }
 }
 
@@ -423,12 +463,13 @@ int main(void)
         m.size = r.size = 1;
         compare(&m, &r, false);
     }
+    check_rows();
     check_decode();
     check_branches();
     check_stores();
-    // 奇数開始を直接与え、値の番地が上位バイトへ繰り上がる場合を調べる。
-    const uint8_t edge[257] = {[255]=1, [256]=42};
-    const size_t starts[] = {255, 256, 257, SIZE_MAX};
+    // 最後の完全な行、行をまたぐ奇数開始、末尾の1バイトを比べる。
+    const uint8_t edge[257] = {[254]=1, [255]=1, [256]=42};
+    const size_t starts[] = {254, 255, 256, 257, SIZE_MAX};
     for (unsigned i = 0; i < sizeof starts / sizeof starts[0]; ++i) {
         m = (Mens){.memory=edge, .size=sizeof edge, .address=starts[i]};
         r = imago_load(edge, sizeof edge);

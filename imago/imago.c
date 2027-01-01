@@ -20,7 +20,8 @@ void imago_reset(struct imago *machine)
 bool imago_fetch(const struct imago *machine, struct instruction *out)
 {
     size_t address = machine->address;
-    if (machine->halted || !machine->memory || address >= machine->size ||
+    if (machine->halted || !machine->memory || address % 2 != 0 ||
+        address >= machine->size ||
         machine->size - address < 2) {
         return false;
     }
