@@ -707,8 +707,36 @@ static void check_flash_transition(void)
     assert(memcmp(cells, data, sizeof data) == 0);
 }
 
+static void check_flash_scan(void)
+{
+    for (unsigned faults = 0; faults < 8; ++faults) {
+        uint8_t cells[] = {0xfe, 0xfe, 0xfe}, data[3];
+        MensFlash f = {.cells=cells, .size=3, .mode=FLASH_PROGRAM, .initialized=true};
+        bool passed = flash_permissions(&f).program.out;
+        for (unsigned i = 0; i < 3; ++i) {
+            bool bad = (faults & (1u << i)) != 0;
+            data[i] = bad ? 1 : 0;
+            FlashTransition byte = flash_transition(cells[i], data[i]);
+            FlashScan s = flash_scan(passed, byte.needs_erase.out, i == 2);
+            bool prior = (faults & ((1u << i) - 1)) == 0;
+            bool valid = prior && !bad;
+            bool write = faults == 0 && i == 2;
+            check_flash_gate(s.safe, bad, bad);
+            check_flash_gate(s.passed_n, prior, !bad);
+            check_flash_gate(s.passed, !valid, !valid);
+            check_flash_gate(s.write_n, valid, i == 2);
+            check_flash_gate(s.write, !write, !write);
+            passed = s.passed.out;
+        }
+        assert(flash_program(&f, data, sizeof data) == (faults == 0));
+        for (unsigned i = 0; i < 3; ++i)
+            assert(cells[i] == (faults ? 0xfe : 0));
+    }
+}
+
 static void check_flash(void)
 {
+    check_flash_scan();
     check_flash_permissions();
     check_flash_transition();
     // Nucleus と Testa。通常起動では同じ命令列を Interpres で変換する。

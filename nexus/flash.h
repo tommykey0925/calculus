@@ -90,14 +90,36 @@ static inline FlashTransition flash_transition(uint8_t held, uint8_t requested)
     return s;
 }
 
+// passed は先頭から現在のバイトまでの合否。write は末尾でのみ有効。
+typedef struct {
+    NexusGate safe, passed_n, passed, write_n, write;
+} FlashScan;
+
+static inline FlashScan flash_scan(bool prior, bool needs_erase, bool last)
+{
+    FlashScan s;
+    s.safe = nexus_nand(needs_erase, needs_erase);
+    s.passed_n = nexus_nand(prior, s.safe.out);
+    s.passed = nexus_nand(s.passed_n.out, s.passed_n.out);
+    s.write_n = nexus_nand(s.passed.out, last);
+    s.write = nexus_nand(s.write_n.out, s.write_n.out);
+    return s;
+}
+
 static inline bool flash_program(MensFlash *f, const uint8_t *source, size_t size)
 {
-    if (!flash_permissions(f).program.out || !source || size != f->size)
+    bool passed = flash_permissions(f).program.out;
+    if (!passed || !source || size != f->size)
         return false;
-    // 一つでも消去が必要なら、先頭から一切変更しない。
-    for (size_t i = 0; i < size; ++i)
-        if (flash_transition(f->cells[i], source[i]).needs_erase.out)
-            return false;
+    bool write = false;
+    for (size_t i = 0; i < size; ++i) {
+        FlashTransition byte = flash_transition(f->cells[i], source[i]);
+        FlashScan s = flash_scan(passed, byte.needs_erase.out, i + 1 == size);
+        passed = s.passed.out;
+        write = s.write.out;
+    }
+    if (!write)
+        return false;
     memmove(f->cells, source, size);
     return true;
 }
