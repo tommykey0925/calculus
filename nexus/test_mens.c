@@ -24,6 +24,27 @@ static void compare(Mens *m, struct imago *ref, bool log)
     bool input = fetched && ref->memory[pc] == 5 && ref->memory[pc + 1] == 0;
     MensSignals s;
     bool done = mens_step(m, &s);
+    if (pc >= 255 && log)
+        printf("start=%zu fetch=%d bytes=%02X %02X gates=%zu\n", pc, s.fetch,
+               (unsigned)s.opcode.value, (unsigned)s.operand.value, mens_gates(&s));
+    // fetch の3ゲートに続く奇数選択の反転を2バイト目の最下位に使う。
+    assert(s.gates[3].a == (pc & 1) && s.gates[3].b == (pc & 1));
+    assert(s.gates[3].out == ((pc + 1) & 1));
+    assert(s.opcode_address == pc && s.operand_address == pc + 1);
+    assert(s.sequential == pc + 2);
+    for (size_t bit = 1; bit < sizeof pc * 8; ++bit) {
+        const NexusGate *g = &s.gates[4 + 8 * (bit - 1)];
+        assert(g[5].a == (pc & 1) && g[5].b == g[3].out);
+        assert(g[6].a == s.gates[3].out && g[6].b == ((pc >> bit) & 1));
+        assert(g[7].a == g[5].out && g[7].b == g[6].out);
+        assert(g[7].out == ((s.operand_address >> bit) & 1));
+    }
+    for (unsigned bit = 0; bit < 8; ++bit) {
+        check_flag(&s.opcode.bits[bit], false, fetched, fetched && ((ref->memory[pc] >> bit) & 1));
+        check_flag(&s.operand.bits[bit], false, fetched, fetched && ((ref->memory[pc + 1] >> bit) & 1));
+    }
+    if (pc >= 255 && log)
+        printf("ports=%zu,%zu sequential=%zu\n", s.opcode_address, s.operand_address, s.sequential);
     struct imago_trace trace;
     assert(done == imago_step(ref, &trace));
     check_flag(&s.waiting, waiting, input, ref->waiting);
@@ -111,7 +132,8 @@ static void check_selection(void)
         bool take = (i & 1) != 0, done = (i & 2) != 0;
         MensSignals s = {.take = take};
         s.operand.value = 42;
-        size_t next = mens_next_address(&s, 254, done);
+        mens_fetch_addresses(&s, 254);
+        size_t next = mens_next_address(&s, done);
         assert(next == (done ? (take ? 42 : 256) : 254));
         size_t address = s.count;
         s.count = 0;
@@ -120,7 +142,7 @@ static void check_selection(void)
         if (!i)
             printf("address=%zu bus=%zu\n", address, s.count);
         // 保持はラッチに任せ、選択は分岐先と順次番地の1組だけ。
-        assert(address == 5 * (width - 1) + 1 + 3 * width);
+        assert(address == 1 + 8 * (width - 1) + 1 + 3 * width);
         assert(s.count == 1 + 3 * 8);
         assert(s.gates[0].a == take && s.gates[0].b == take);
         for (unsigned bit = 0; bit < 8; ++bit) {
@@ -260,6 +282,16 @@ int main(void)
         m.size = r.size = 1;
         compare(&m, &r, false);
     }
-    printf("steps=%u completed_mask=%03X\n", steps, seen);
     check_decode();
+    // 奇数開始を直接与え、値の番地が上位バイトへ繰り上がる場合を調べる。
+    const uint8_t edge[257] = {[255]=1, [256]=42};
+    const size_t starts[] = {255, 256, 257, SIZE_MAX};
+    for (unsigned i = 0; i < sizeof starts / sizeof starts[0]; ++i) {
+        m = (Mens){.memory=edge, .size=sizeof edge, .address=starts[i]};
+        r = imago_load(edge, sizeof edge);
+        r.address = starts[i];
+        r.output = NULL;
+        compare(&m, &r, true);
+    }
+    printf("steps=%u completed_mask=%03X\n", steps, seen);
 }
