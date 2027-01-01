@@ -93,6 +93,7 @@ static inline FlashTransition flash_transition(uint8_t held, uint8_t requested)
 // passed は先頭から現在のバイトまでの合否。write は末尾でのみ有効。
 typedef struct {
     NexusGate safe, passed_n, passed, write_n, write;
+    MensFlag low, high;
 } FlashScan;
 
 static inline FlashScan flash_scan(bool prior, bool needs_erase, bool last)
@@ -101,6 +102,11 @@ static inline FlashScan flash_scan(bool prior, bool needs_erase, bool last)
     s.safe = nexus_nand(needs_erase, needs_erase);
     s.passed_n = nexus_nand(prior, s.safe.out);
     s.passed = nexus_nand(s.passed_n.out, s.passed_n.out);
+    // 前回の立ち上がり後は両段とも prior。命令取り込み用の信号は不要。
+    MensPhase phase = {.clock_n = nexus_nand(false, false)};
+    s.low = mens_flag_phase(&phase, prior, prior, s.passed.out);
+    phase.clock_n = nexus_nand(true, true);
+    s.high = mens_flag_phase(&phase, s.low.front.q.out, s.low.output.q.out, s.passed.out);
     s.write_n = nexus_nand(s.passed.out, last);
     s.write = nexus_nand(s.write_n.out, s.write_n.out);
     return s;
@@ -115,7 +121,7 @@ static inline bool flash_program(MensFlash *f, const uint8_t *source, size_t siz
     for (size_t i = 0; i < size; ++i) {
         FlashTransition byte = flash_transition(f->cells[i], source[i]);
         FlashScan s = flash_scan(passed, byte.needs_erase.out, i + 1 == size);
-        passed = s.passed.out;
+        passed = s.high.output.q.out;
         write = s.write.out;
     }
     if (!write)

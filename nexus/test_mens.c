@@ -726,11 +726,20 @@ static void check_flash_scan(void)
             check_flash_gate(s.passed, !valid, !valid);
             check_flash_gate(s.write_n, valid, i == 2);
             check_flash_gate(s.write, !write, !write);
-            passed = s.passed.out;
+            check_flag_phases(&s.low, &s.high, prior, valid);
+            MensPhase high = mens_clock(true, false);
+            MensFlag held = mens_flag_phase(&high, s.high.front.q.out,
+                                           s.high.output.q.out, !valid);
+            check_flag(&held.front, valid, false, valid);
+            check_flag(&held.output, valid, true, valid);
+            passed = s.high.output.q.out;
         }
         assert(flash_program(&f, data, sizeof data) == (faults == 0));
         for (unsigned i = 0; i < 3; ++i)
             assert(cells[i] == (faults ? 0xfe : 0));
+        memset(data, 0, sizeof data);
+        assert(flash_program(&f, data, sizeof data));
+        assert(memcmp(cells, data, sizeof data) == 0);
     }
 }
 
