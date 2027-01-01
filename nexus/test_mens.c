@@ -203,19 +203,27 @@ static void compare(Mens *m, struct imago *ref, bool log)
         assert(trace.ins.opcode == 1 && trace.ins.value == 7);
         assert(trace.reg == 3 && trace.next_reg == 7 && trace.displayed && trace.halted);
     }
-    // 各番地で命令の一致から始め、最後の反転出力を隣同士でまとめる。
+    // 16番地の先頭でだけ上位4桁を読み、同じ出力から各番地をたどる。
     const NexusGate *g = s.gates + s.work_start;
-    bool any = false;
+    bool any = false, upper = false;
     for (unsigned i = 0; i < s.cells; ++i) {
-        bool match = s.decode[9];
-        for (unsigned bit = 0; bit < 8; ++bit, g += 2) {
+        if (i % 16 == 0) {
+            upper = s.decode[9];
+            for (unsigned bit = 4; bit < 8; ++bit, g += 2) {
+                assert(g[0].a == upper && g[0].b == (((value ^ i) & (1u << bit)) == 0));
+                assert(g[1].a == g[0].out && g[1].b == g[0].out);
+                upper = g[1].out;
+            }
+        }
+        bool match = upper;
+        for (unsigned bit = 0; bit < 4; ++bit, g += 2) {
             const MemoriaCell *cell = &s.operand.bits[bit];
             assert(g[0].a == match);
             assert(g[0].b == ((i & (1u << bit)) ? cell->q.out : cell->not_q.out));
             assert(g[1].a == g[0].out && g[1].b == g[0].out);
             match = g[1].out;
         }
-        assert(match == s.select[i]);
+        assert(match == s.select[i] && g[-2].out == s.select_n[i]);
         any |= match;
     }
     for (size_t span = 1; span < s.cells; span *= 2) {
@@ -284,7 +292,7 @@ static void check_stores(void)
             assert(m.waiting && m.input_ready && !m.halted);
             for (unsigned j = 0; j < sizeof a; ++j)
                 assert(a[j] == (valid && j == v ? 42 : 0));
-            if (size == 4 && (v == 3 || v == 4))
+            if ((size == 4 && (v == 3 || v == 4)) || (size == 256 && (v == 15 || v == 16)))
                 printf("connected=%d size=%zu value=%u next=%zu work=%u\n",
                        connected, size, v, m.address, (unsigned)a[v]);
         }
@@ -468,9 +476,10 @@ static void check_decode(void)
         total[i] = mens_gates(&s);
         printf("cells=%zu gates=%zu control=%zu\n", sizes[i], total[i], s.count);
     }
-    // 各番地の一致16個、入力選択24個と記憶64個。選択の反転を再利用し、最後の反転は不要。
+    // 上位8個を16番地で共有。各番地は下位8個、入力選択24個と記憶64個。
     for (unsigned i = 1; i < 3; ++i)
-        assert(total[i] - total[0] == sizes[i] * (16 + 24 + 64) + 2 * (sizes[i] - 1) - 1);
+        assert(total[i] - total[0] == 8 * ((sizes[i] + 15) / 16)
+               + sizes[i] * (8 + 24 + 64) + 2 * (sizes[i] - 1) - 1);
 }
 
 static void check_flags(void)
