@@ -732,6 +732,22 @@ static void check_flash_end(size_t index, size_t size)
         }
     }
     assert(end.last == (next == size));
+    assert(end.next == next);
+    FlashScan s = flash_scan(true, false, index, size);
+    assert(s.low.front == next && s.low.output == index);
+    assert(s.high.front == next && s.high.output == next);
+    assert(s.write.out == (next == size));
+    if (next < size) {
+        FlashEnd feedback = flash_end(s.high.output, size);
+        MensPhase held = s.high;
+        mens_address_phase(&held, s.high.front, s.high.output, feedback.next);
+        assert(feedback.next == next + 1);
+        assert(held.front == next && held.output == next);
+        if (index == 255 && size == 257)
+            printf("flash low=%zu/%zu rise=%zu/%zu candidate=%zu held=%zu/%zu\n",
+                   s.low.front, s.low.output, s.high.front, s.high.output,
+                   feedback.next, held.front, held.output);
+    }
 }
 
 static void check_flash_lengths(void)
@@ -769,7 +785,8 @@ static void check_flash_scan(void)
             bool bad = (faults & (1u << i)) != 0;
             data[i] = bad ? 1 : 0;
             FlashTransition byte = flash_transition(cells[i], data[i]);
-            FlashScan s = flash_scan(passed, byte.needs_erase.out, flash_end(i, 3).last);
+            FlashScan s = flash_scan(passed, byte.needs_erase.out, i, 3);
+            assert(s.low.output == i && s.high.output == i + 1);
             bool prior = (faults & ((1u << i) - 1)) == 0;
             bool valid = prior && !bad;
             bool write = faults == 0 && i == 2;
@@ -778,13 +795,13 @@ static void check_flash_scan(void)
             check_flash_gate(s.passed, !valid, !valid);
             check_flash_gate(s.write_n, valid, i == 2);
             check_flash_gate(s.write, !write, !write);
-            check_flag_phases(&s.low, &s.high, prior, valid);
+            check_flag_phases(&s.pass_low, &s.pass_high, prior, valid);
             MensPhase high = mens_clock(true, false);
-            MensFlag held = mens_flag_phase(&high, s.high.front.q.out,
-                                           s.high.output.q.out, !valid);
+            MensFlag held = mens_flag_phase(&high, s.pass_high.front.q.out,
+                                           s.pass_high.output.q.out, !valid);
             check_flag(&held.front, valid, false, valid);
             check_flag(&held.output, valid, true, valid);
-            passed = s.high.output.q.out;
+            passed = s.pass_high.output.q.out;
         }
         assert(flash_program(&f, data, sizeof data) == (faults == 0));
         for (unsigned i = 0; i < 3; ++i)
