@@ -109,6 +109,8 @@ static void compare(Mens *m, struct imago *ref, bool log)
     }
     if (!fetched) {
         assert(!done && !s.write && !s.store && !s.take);
+        for (unsigned i = 1; i <= 9; ++i)
+            assert(!s.decode[i]);
         return;
     }
     unsigned op = ref->memory[pc], value = ref->memory[pc + 1];
@@ -140,6 +142,27 @@ static void compare(Mens *m, struct imago *ref, bool log)
     }
     assert(target[0].a == s.operand.bits[0].not_q.out && target[0].b == target[-1].out);
     assert(target[1].out == s.target_valid);
+    // 分岐先の検査に続く共通4桁と、各命令の下位4桁を追う。
+    const NexusGate *decode = target + 2;
+    bool enabled = s.fetch;
+    for (unsigned bit = 4; bit < 8; ++bit, decode += 2) {
+        assert(decode[0].a == enabled && decode[0].b == s.opcode.bits[bit].not_q.out);
+        assert(decode[1].a == decode[0].out && decode[1].b == decode[0].out);
+        enabled = decode[1].out;
+    }
+    assert(enabled == (op < 16));
+    for (unsigned i = 1; i <= 9; ++i) {
+        bool match = enabled;
+        for (unsigned bit = 0; bit < 4; ++bit, decode += 2) {
+            assert(decode[0].a == match && decode[0].b == (((op ^ i) & (1u << bit)) == 0));
+            assert(decode[1].a == decode[0].out && decode[1].b == decode[0].out);
+            match = decode[1].out;
+        }
+        assert(match == s.decode[i]);
+        decode += 3; // 既知の命令かを求める論理和
+    }
+    if (op == 0 || op > 9)
+        assert(!done && m->halted && m->address == pc && m->reg == reg);
     assert(s.target_valid == (!(value & 1) && value + 2 <= ref->size));
     assert(s.take == (done && (op == 8 || (op == 7 && !reg))));
     assert(s.write == (done && (op == 1 || op == 2 || op == 5)));

@@ -60,10 +60,10 @@ static inline bool mens_either(MensSignals *s, bool a, bool b)
 
 // pattern は固定配線。各桁でラッチの正出力か反転出力を使う。
 static inline bool mens_match_n(MensSignals *s, const MemoriaStep *bus, unsigned pattern,
-                                bool enable)
+                                bool enable, unsigned width)
 {
     bool match_n = false;
-    for (unsigned i = 0; i < 8; ++i) {
+    for (unsigned i = 0; i < width; ++i) {
         const MemoriaCell *bit = &bus->bits[i];
         bool match = i ? mens_invert(s, match_n) : enable;
         match_n = mens_gate(s, match, (pattern & (1u << i)) ? bit->q.out : bit->not_q.out);
@@ -73,7 +73,7 @@ static inline bool mens_match_n(MensSignals *s, const MemoriaStep *bus, unsigned
 
 static inline bool mens_matches(MensSignals *s, const MemoriaStep *bus, unsigned pattern)
 {
-    return mens_invert(s, mens_match_n(s, bus, pattern, true));
+    return mens_invert(s, mens_match_n(s, bus, pattern, true, 8));
 }
 
 // 接続した番地の選択を二つずつまとめる。余った1本は次の段に直結する。
@@ -82,7 +82,7 @@ static inline bool mens_select_work(MensSignals *s)
     bool inactive[256];
     s->work_start = s->count;
     for (unsigned i = 0; i < s->cells; ++i) {
-        inactive[i] = mens_match_n(s, &s->operand, i, s->decode[9]);
+        inactive[i] = mens_match_n(s, &s->operand, i, s->decode[9], 8);
         s->select[i] = mens_invert(s, inactive[i]);
     }
     if (s->cells < 2)
@@ -226,10 +226,14 @@ static inline bool mens_step(Mens *m, MensSignals *s)
     uint8_t value = s->operand.value;
     bool fits = mens_target_fits(s, m->size, size_n);
     s->target_valid = mens_both(s, s->operand.bits[0].not_q.out, fits);
+    // 命令番号01〜09は上位4桁が共通。読み出せなければ全命令を無効にする。
+    bool enabled = s->fetch;
+    for (unsigned bit = 4; bit < 8; ++bit)
+        enabled = mens_both(s, enabled, s->opcode.bits[bit].not_q.out);
     bool *d = s->decode;
     bool known = false;
     for (unsigned i = 1; i <= 9; ++i) {
-        d[i] = mens_both(s, s->fetch, mens_matches(s, &s->opcode, i));
+        d[i] = mens_invert(s, mens_match_n(s, &s->opcode, i, enabled, 4));
         known = mens_either(s, known, d[i]);
     }
     bool unknown = mens_both(s, s->fetch, mens_invert(s, known));
