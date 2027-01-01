@@ -15,6 +15,14 @@ static void check_flag(const MemoriaCell *bit, bool old, bool enable, bool value
     assert(bit->q.b == bit->not_q.out && bit->not_q.b == bit->q.out);
 }
 
+static void check_flag_phases(const MensFlag *low, const MensFlag *high, bool old, bool value)
+{
+    check_flag(&low->front, old, true, value);
+    check_flag(&low->output, old, false, old);
+    check_flag(&high->front, value, false, value);
+    check_flag(&high->output, old, true, value);
+}
+
 static void compare(Mens *m, struct imago *ref, bool log)
 {
     size_t pc = ref->address;
@@ -59,13 +67,14 @@ static void compare(Mens *m, struct imago *ref, bool log)
         printf("row=%zu aligned=%d sequential=%zu\n", s.row, s.aligned, s.sequential);
     struct imago_trace trace = {42, 44, {1, 7}, 3, 7, true, true};
     assert(done == imago_step(ref, &trace));
-    check_flag(&s.waiting, waiting, input, ref->waiting);
-    check_flag(&s.input_ready, ready, input && ready, ref->input_ready);
+    check_flag_phases(&s.low.waiting, &s.high.waiting, waiting, ref->waiting);
+    check_flag_phases(&s.low.input_ready, &s.high.input_ready, ready, ref->input_ready);
+    assert(s.read == (input && ready));
     check_flag(&s.halted, halted, !halted && ref->halted, ref->halted);
     if (log && (input || ref->halted))
-        printf("pc=%zu fetch=%d enable=%d%d%d q=%d%d%d\n", pc, s.fetch,
-               s.waiting.set_n.b, s.input_ready.set_n.b, s.halted.set_n.b,
-               s.waiting.q.out, s.input_ready.q.out, s.halted.q.out);
+        printf("pc=%zu fetch=%d read=%d halt_enable=%d q=%d%d%d\n", pc, s.fetch,
+               s.read, s.halted.set_n.b, s.high.waiting.output.q.out,
+               s.high.input_ready.output.q.out, s.halted.q.out);
     assert(m->address == ref->address && m->reg == ref->reg);
     for (unsigned i = 0; i < 8; ++i) {
         bool old = (reg >> i) & 1;
@@ -93,7 +102,7 @@ static void compare(Mens *m, struct imago *ref, bool log)
         ++levels;
     assert(s.levels == levels);
     size_t supply = levels + (rows ? rows - 1 : 0) * 48;
-    assert(mens_gates(&s) == s.count + supply + 3 + 72 + 3 * 4 + 32 * (4 + s.cells + 2 * sizeof pc));
+    assert(mens_gates(&s) == s.count + supply + 3 + 72 + 5 * 4 + 32 * (4 + s.cells + 2 * sizeof pc));
     if (pc == 254 || (log && m->waiting) || (!fetched && m->halted)) {
         const MemoriaCell *bit = &s.high.address[1].bits[0];
         printf("pc=%zu->%zu done=%d bit8 set_n=%d reset_n=%d q=%d\n",
@@ -506,8 +515,35 @@ static void check_acc_feedback(uint8_t reg, uint8_t addend, uint8_t expected)
     printf("acc cancelled=%u next=%u\n", (unsigned)high.acc.value, (unsigned)m.reg);
 }
 
+static void check_lege_feedback(uint8_t byte)
+{
+    const uint8_t code[] = {5,0, 5,0};
+    Mens m = {.memory=code, .size=sizeof code, .reg=42};
+    MensSignals s;
+    assert(!mens_step(&m, &s) && m.waiting && m.address == 0 && m.reg == 42);
+    m.input = byte;
+    m.input_ready = true;
+    assert(mens_step(&m, &s) && s.read && s.write && !m.input_ready && !m.waiting);
+    assert(m.address == 2 && m.reg == byte);
+    // 同じ LEGE のまま未読の出力を戻す。次の命令はまだ読まない。
+    MensSelect input = mens_select_lines(&s, s.decode[5]);
+    MensInputNext flags = mens_input_next(&s, input, m.waiting, m.input_ready);
+    MensFlag w = mens_flag_phase(&s.high, s.high.waiting.front.q.out, m.waiting, flags.wait);
+    MensFlag r = mens_flag_phase(&s.high, s.high.input_ready.front.q.out, m.input_ready, flags.ready);
+    printf("lege byte=%u clock=%d candidate=%d%d front=%d%d high=%d%d\n",
+           (unsigned)byte, s.high.clock_n.a, flags.wait, flags.ready, w.front.q.out, r.front.q.out,
+           w.output.q.out, r.output.q.out);
+    assert(flags.wait && !flags.ready && !w.front.q.out && !r.front.q.out);
+    assert(!w.output.q.out && !r.output.q.out);
+    assert(!mens_step(&m, &s) && m.waiting && !m.input_ready && !s.read && !s.write);
+    assert(m.address == 2 && m.reg == byte);
+    printf("lege next pc=%zu reg=%u wait=%d\n", m.address, (unsigned)m.reg, m.waiting);
+}
+
 int main(void)
 {
+    check_lege_feedback(65);
+    check_lege_feedback(0);
     check_acc_feedback(2, 3, 5);
     check_acc_feedback(255, 1, 0);
     check_selection();
