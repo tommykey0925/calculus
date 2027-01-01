@@ -22,13 +22,13 @@ typedef struct {
     bool fetch, decode[10], zero, take, read, write, display, emit, store;
     MemoriaStep opcode, operand;
     MensAddition add;
-    MemoriaStep acc, work[256];
+    MemoriaStep acc, address[sizeof(size_t)], work[256];
     bool select[256];
 } MensSignals;
 
 static inline size_t mens_gates(const MensSignals *s)
 {
-    return s->count + 72 + 32 * (3 + s->cells);
+    return s->count + 72 + 32 * (3 + sizeof(size_t) + s->cells);
 }
 
 static inline bool mens_gate(MensSignals *s, bool a, bool b)
@@ -108,7 +108,7 @@ static inline size_t mens_next_address(MensSignals *s, size_t pc, bool done)
     size_t result = 0;
     bool carry = true;
     MensSelect branch = mens_select_lines(s, s->take);
-    MensSelect advance = mens_select_lines(s, done);
+    size_t candidate = 0;
     for (size_t mask = 1; mask; mask <<= 1) {
         bool old = (pc & mask) != 0, sum = old;
         if (mask != 1) {
@@ -117,9 +117,15 @@ static inline size_t mens_next_address(MensSignals *s, size_t pc, bool done)
             sum = mens_gate(s, left, mens_gate(s, carry, pair));
             carry = mens_invert(s, pair);
         }
-        bool target = mens_choose(s, branch, (s->operand.value & mask) != 0, sum);
-        if (mens_choose(s, advance, target, old))
-            result |= mask;
+        if (mens_choose(s, branch, (s->operand.value & mask) != 0, sum))
+            candidate |= mask;
+    }
+    // 全桁の候補を確定してから、命令完了時だけ番地を書き換える。
+    for (size_t i = 0; i < sizeof pc; ++i) {
+        size_t shift = i * 8;
+        s->address[i] = memoria_step((uint8_t)(pc >> shift),
+                                     (uint8_t)(candidate >> shift), done);
+        result |= (size_t)s->address[i].value << shift;
     }
     return result;
 }

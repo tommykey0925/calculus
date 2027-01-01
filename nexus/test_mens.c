@@ -15,6 +15,21 @@ static void compare(Mens *m, struct imago *ref, bool log)
     struct imago_trace trace;
     assert(done == imago_step(ref, &trace));
     assert(m->address == ref->address && m->reg == ref->reg);
+    for (size_t i = 0; i < sizeof pc * 8; ++i) {
+        const MemoriaCell *bit = &s.address[i / 8].bits[i % 8];
+        bool expected = ((ref->address >> i) & 1) != 0;
+        assert(bit->set_n.b == done && bit->reset_n.b == done);
+        assert(bit->set_n.out == !(done && expected));
+        assert(bit->reset_n.out == !(done && !expected));
+        assert(bit->q.out == expected && bit->not_q.out == !expected);
+        assert(bit->q.b == bit->not_q.out && bit->not_q.b == bit->q.out);
+    }
+    assert(mens_gates(&s) == s.count + 72 + 32 * (3 + s.cells + sizeof pc));
+    if (pc == 254 || (log && m->waiting) || (!fetched && m->halted)) {
+        const MemoriaCell *bit = &s.address[1].bits[0];
+        printf("pc=%zu->%zu done=%d bit8 set_n=%d reset_n=%d q=%d\n",
+               pc, m->address, done, bit->set_n.out, bit->reset_n.out, bit->q.out);
+    }
     assert(m->waiting == ref->waiting && m->halted == ref->halted);
     assert(m->input_ready == ref->input_ready && s.fetch == fetched);
     if (ref->work)
@@ -85,8 +100,8 @@ static void check_selection(void)
         assert(data == (take ? 0x55 : 0xaa));
         if (!i)
             printf("address=%zu bus=%zu\n", address, s.count);
-        // 番地は加算の5個×上位桁数と、選択2組。各組は反転1個と各桁3個。
-        assert(address == 5 * (width - 1) + 2 * (1 + 3 * width));
+        // 保持はラッチに任せ、選択は分岐先と順次番地の1組だけ。
+        assert(address == 5 * (width - 1) + 1 + 3 * width);
         assert(s.count == 1 + 3 * 8);
         assert(s.gates[0].a == take && s.gates[0].b == take);
         for (unsigned bit = 0; bit < 8; ++bit) {
