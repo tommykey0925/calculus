@@ -21,10 +21,11 @@ typedef struct {
     uint16_t left, right, left_n, right_n, out;
 } MensRowChoice;
 
-// 同じ番地回路をクロックの各レベルで観測した記録。
+// 同じ番地回路とレジスタをクロックの各レベルで観測した記録。
 typedef struct {
     NexusGate clock_n, load_n, load;
     MemoriaStep input_stage[sizeof(size_t)], address[sizeof(size_t)];
+    MemoriaStep acc_front, acc;
     size_t front, output;
 } MensPhase;
 
@@ -59,7 +60,7 @@ static inline size_t mens_gates(const MensSignals *s)
 {
     size_t choices = s->rows ? s->rows - 1 : 0;
     return s->levels + 48 * choices + s->count + 3 + 72 + 3 * 4
-           + 32 * (3 + 2 * sizeof(size_t) + s->cells);
+           + 32 * (4 + 2 * sizeof(size_t) + s->cells);
 }
 
 static inline bool mens_gate(MensSignals *s, bool a, bool b)
@@ -230,6 +231,12 @@ static inline size_t mens_address_input(MensSignals *s, bool done)
     return result;
 }
 
+static inline void mens_acc_phase(MensPhase *p, uint8_t front, uint8_t reg, uint8_t data)
+{
+    p->acc_front = memoria_step(front, data, p->clock_n.out);
+    p->acc = memoria_step(reg, p->acc_front.value, p->clock_n.a);
+}
+
 static inline void mens_address_phase(MensPhase *p, size_t front, size_t pc, size_t data)
 {
     p->front = p->output = 0;
@@ -342,14 +349,17 @@ static inline bool mens_step(Mens *m, MensSignals *s)
     uint8_t data = mens_bus_select(s, d[2], s->add.sum, value);
     data = mens_bus_select(s, s->read, m->input, data);
     s->write = mens_either(s, s->read, mens_either(s, d[1], d[2]));
-    s->acc = memoria_step(m->reg, data, s->write);
+    data = mens_bus_select(s, s->write, data, m->reg);
     bool done = mens_either(s, s->write, branch);
     done = mens_either(s, done, mens_either(s, s->store, halt));
     done = mens_either(s, done, mens_either(s, s->display, s->emit));
     size_t next = mens_address_input(s, done);
     // 前の立ち上がりで両段が同じ値になったところから始める。
     mens_address_phase(&s->low, pc, pc, next);
+    mens_acc_phase(&s->low, m->reg, m->reg, data);
     s->high = mens_clock(true, s->fetch);
+    mens_acc_phase(&s->high, s->low.acc_front.value, s->low.acc.value, data);
+    s->acc = s->high.acc;
     mens_address_phase(&s->high, s->low.front, s->low.output, next);
     m->address = s->high.output;
     // 未読を消す前の値で、同じ入力命令が待機するかを決める。
