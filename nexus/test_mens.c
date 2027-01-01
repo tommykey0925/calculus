@@ -27,11 +27,28 @@ static void compare(Mens *m, struct imago *ref, bool log)
     if (pc >= 255 && log)
         printf("start=%zu fetch=%d bytes=%02X %02X gates=%zu\n", pc, s.fetch,
                (unsigned)s.opcode.value, (unsigned)s.operand.value, mens_gates(&s));
-    // fetch の3ゲートに続く奇数選択の反転を2バイト目の最下位に使う。
+    // 配列の長さに関係なく、最初の3ゲートは接続と停止だけを見る。
+    assert(s.gates[2].out == (ref->memory && !halted));
+    if ((pc >= 255 && log) || !ref->size || !ref->memory || halted)
+        printf("active=%d no_wrap=%d below_size=%d fetch=%d enable=%d%d\n",
+               s.gates[2].out, s.no_wrap, s.below_size, s.fetch,
+               s.opcode.bits[0].set_n.b, s.operand.bits[0].set_n.b);
+    // 奇数選択の反転を2バイト目の最下位に使う。
     assert(s.gates[3].a == (pc & 1) && s.gates[3].b == (pc & 1));
     assert(s.gates[3].out == ((pc + 1) & 1));
     assert(s.opcode_address == pc && s.operand_address == pc + 1);
     assert(s.sequential == pc + 2);
+    assert(s.no_wrap == (pc != SIZE_MAX));
+    assert(s.below_size == (pc + 1 < ref->size));
+    const NexusGate *limit = s.gates + 4 + 8 * (sizeof pc * 8 - 1);
+    assert(limit[0].out == s.no_wrap);
+    size_t low = 1;
+    for (size_t bit = 0; bit < sizeof pc * 8; ++bit) {
+        bool borrow = ((pc + 1) & low) < (ref->size & low);
+        assert(limit[2 + 6 * bit].out == borrow);
+        low = (low << 1) | 1;
+    }
+    assert(limit[6 * (sizeof pc * 8 - 1) + 6].out == fetched);
     for (size_t bit = 1; bit < sizeof pc * 8; ++bit) {
         const NexusGate *g = &s.gates[4 + 8 * (bit - 1)];
         assert(g[5].a == (pc & 1) && g[5].b == g[3].out);
@@ -86,6 +103,10 @@ static void compare(Mens *m, struct imago *ref, bool log)
     }
     ++steps;
     assert(s.cells == (ref->work ? ref->work_size : 0));
+    for (size_t i = 0; i < s.count; ++i) {
+        NexusGate g = s.gates[i];
+        assert(g.out == !(g.a && g.b));
+    }
     if (!fetched) {
         assert(!done && !s.write && !s.store && !s.take);
         return;
@@ -109,10 +130,6 @@ static void compare(Mens *m, struct imago *ref, bool log)
     for (size_t i = 0; i < s.cells; ++i) {
         assert(s.select[i] == (s.store && i == value));
         assert(s.work[i].value == ref->work[i]);
-    }
-    for (size_t i = 0; i < s.count; ++i) {
-        NexusGate g = s.gates[i];
-        assert(g.out == !(g.a && g.b));
     }
     if (done) {
         assert(trace.ins.opcode == s.opcode.value && trace.ins.value == s.operand.value);
@@ -292,6 +309,15 @@ int main(void)
         r.address = starts[i];
         r.output = NULL;
         compare(&m, &r, true);
+    }
+    for (unsigned i = 0; i < 3; ++i) {
+        const uint8_t *memory = i == 1 ? NULL : edge;
+        size_t size = i == 0 ? 0 : sizeof edge;
+        m = (Mens){.memory=memory, .size=size, .halted=i == 2};
+        r = imago_load(memory, size);
+        r.output = NULL;
+        r.halted = m.halted;
+        compare(&m, &r, false);
     }
     printf("steps=%u completed_mask=%03X\n", steps, seen);
 }
