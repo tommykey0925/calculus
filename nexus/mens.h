@@ -20,7 +20,7 @@ typedef struct {
     NexusGate gates[512 + 18 * sizeof(size_t) * 8 + 18 * 256];
     size_t count, cells;
     size_t opcode_address, operand_address, sequential;
-    bool no_wrap, below_size;
+    bool no_wrap, below_size, target_valid;
     bool fetch, decode[10], zero, take, read, write, display, emit, store;
     MemoriaStep opcode, operand;
     MemoriaCell waiting, input_ready, halted;
@@ -128,17 +128,34 @@ static inline bool mens_fetch_addresses(MensSignals *s, size_t pc)
 }
 
 // 値の番地から命令列の長さを引く。差は作らず、借りだけを上位へ渡す。
-static inline bool mens_below_size(MensSignals *s, size_t size)
+static inline bool mens_below_size(MensSignals *s, size_t size, bool size_n[])
 {
     // 値の番地の最下位を反転すると開始番地の最下位に戻る。
     bool borrow = mens_both(s, (s->opcode_address & 1) != 0, (size & 1) != 0);
-    for (size_t mask = 2; mask; mask <<= 1) {
+    for (size_t bit = 1, mask = 2; mask; mask <<= 1, ++bit) {
         bool a = (s->operand_address & mask) != 0;
         bool b = (size & mask) != 0;
         bool generate_n = mens_gate(s, mens_invert(s, a), b);
-        bool propagate = mens_gate(s, a, mens_invert(s, b));
+        size_n[bit] = mens_invert(s, b);
+        bool propagate = mens_gate(s, a, size_n[bit]);
         borrow = mens_gate(s, generate_n, mens_gate(s, propagate, borrow));
     }
+    return borrow;
+}
+
+// 偶数の分岐先に1を足すと最下位は1。長さを引いても最下位から借りない。
+static inline bool mens_target_fits(MensSignals *s, size_t size, const bool size_n[])
+{
+    bool borrow = false;
+    for (unsigned i = 1; i < 8; ++i) {
+        const MemoriaCell *bit = &s->operand.bits[i];
+        bool generate_n = mens_gate(s, bit->not_q.out, (size & (1u << i)) != 0);
+        bool propagate = mens_gate(s, bit->q.out, size_n[i]);
+        borrow = mens_gate(s, generate_n, mens_gate(s, propagate, borrow));
+    }
+    // 上位桁の番地は0。長さの桁が1なら借り、0なら下位の借りを渡す。
+    for (size_t i = 8; i < sizeof size * 8; ++i)
+        borrow = mens_gate(s, size_n[i], mens_invert(s, borrow));
     return borrow;
 }
 
@@ -149,7 +166,10 @@ static inline size_t mens_next_address(MensSignals *s, bool done)
     MensSelect branch = mens_select_lines(s, s->take);
     size_t candidate = 0;
     for (size_t mask = 1; mask; mask <<= 1) {
-        if (mens_choose(s, branch, (s->operand.value & mask) != 0, (s->sequential & mask) != 0))
+        // 分岐先は8ビット。上位桁には順次番地だけを通す。
+        bool seq = (s->sequential & mask) != 0;
+        if (mask <= UINT8_MAX ? mens_choose(s, branch, (s->operand.value & mask) != 0, seq)
+                              : mens_both(s, branch.inverted, seq))
             candidate |= mask;
     }
     // 全桁の候補を確定してから、命令完了時だけ番地を書き換える。
@@ -169,7 +189,8 @@ static inline bool mens_step(Mens *m, MensSignals *s)
     bool active = mens_both(s, m->memory != NULL, mens_invert(s, m->halted));
     bool carry = mens_fetch_addresses(s, pc);
     s->no_wrap = mens_gate(s, (pc & 1) != 0, carry);
-    s->below_size = mens_below_size(s, m->size);
+    bool size_n[sizeof(size_t) * 8];
+    s->below_size = mens_below_size(s, m->size, size_n);
     s->fetch = mens_both(s, active, mens_both(s, s->no_wrap, s->below_size));
     // 回路の許可とは別に、Cで両ポートの実際の添字を保護する。
     bool load = s->fetch && m->memory && s->opcode_address < m->size &&
@@ -177,6 +198,8 @@ static inline bool mens_step(Mens *m, MensSignals *s)
     s->opcode = memoria_step(0, load ? m->memory[s->opcode_address] : 0, load);
     s->operand = memoria_step(0, load ? m->memory[s->operand_address] : 0, load);
     uint8_t value = s->operand.value;
+    bool fits = mens_target_fits(s, m->size, size_n);
+    s->target_valid = mens_both(s, s->operand.bits[0].not_q.out, fits);
     bool *d = s->decode;
     bool known = false;
     for (unsigned i = 1; i <= 9; ++i) {
@@ -186,9 +209,7 @@ static inline bool mens_step(Mens *m, MensSignals *s)
     bool unknown = mens_both(s, s->fetch, mens_invert(s, known));
     s->zero = mens_zero(s, m->reg);
     bool plain = mens_matches(s, &s->operand, 0);
-    bool aligned = s->operand.bits[0].not_q.out;
-    bool valid = mens_both(s, aligned, (size_t)value + 2 <= m->size);
-    bool branch = mens_both(s, valid, mens_either(s, d[7], d[8]));
+    bool branch = mens_both(s, s->target_valid, mens_either(s, d[7], d[8]));
     s->take = mens_both(s, branch, mens_either(s, d[8], mens_both(s, d[7], s->zero)));
     s->store = mens_both(s, d[9], m->work && value < m->work_size);
     bool halt = mens_both(s, plain, d[4]);
