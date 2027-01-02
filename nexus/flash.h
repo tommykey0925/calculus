@@ -268,6 +268,26 @@ static inline bool flash_select(FlashSelection *s, const MensFlash *f,
     return true;
 }
 
+// 最後の検査で確定した許可とその反転を全ビットに配る。
+typedef struct {
+    NexusGate keep_n[8], take_n[8], out[8];
+    uint8_t value;
+} FlashTransfer;
+
+static inline FlashTransfer flash_transfer(const FlashScan *s, uint8_t held, uint8_t requested)
+{
+    FlashTransfer t = {0};
+    for (unsigned i = 0; i < 8; ++i) {
+        unsigned mask = 1u << i;
+        t.keep_n[i] = nexus_nand(s->write_n.out, (held & mask) != 0);
+        t.take_n[i] = nexus_nand(s->write.out, (requested & mask) != 0);
+        t.out[i] = nexus_nand(t.keep_n[i].out, t.take_n[i].out);
+        if (t.out[i].out)
+            t.value |= (uint8_t)mask;
+    }
+    return t;
+}
+
 static inline bool flash_program(MensFlash *f, const uint8_t *source, size_t size)
 {
     bool start = flash_request(f, size).start.out;
@@ -284,10 +304,9 @@ static inline bool flash_program(MensFlash *f, const uint8_t *source, size_t siz
         s = flash_scan(f->scan, byte.needs_erase.out, size, false);
         f->scan = flash_state(&s);
     }
-    if (!s.write.out)
-        return false;
-    memmove(f->cells, source, size);
-    return true;
+    for (size_t i = 0; i < size; ++i)
+        f->cells[i] = flash_transfer(&s, f->cells[i], source[i]).value;
+    return s.write.out;
 }
 
 #endif
