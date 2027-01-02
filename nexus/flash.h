@@ -61,6 +61,45 @@ static inline FlashPermissions flash_permissions(const MensFlash *f)
     return s;
 }
 
+// 下位からの一致と、両方で1の桁があるかを別々に追う。
+enum { FLASH_LENGTH_BITS = sizeof(size_t) * 8 };
+typedef struct {
+    NexusXor difference[FLASH_LENGTH_BITS];
+    NexusGate match[FLASH_LENGTH_BITS], common[FLASH_LENGTH_BITS];
+    NexusGate same[FLASH_LENGTH_BITS - 1], match_n[FLASH_LENGTH_BITS - 1];
+    NexusGate common_n[FLASH_LENGTH_BITS - 1];
+    NexusGate valid_n, valid, start_n, start;
+} FlashRequest;
+
+static inline FlashRequest flash_request(const MensFlash *f, size_t size)
+{
+    FlashRequest r;
+    for (unsigned i = 0; i < FLASH_LENGTH_BITS; ++i) {
+        size_t mask = (size_t)1 << i;
+        r.difference[i] = nexus_xor((size & mask) != 0, (f->size & mask) != 0);
+        bool different = r.difference[i].gates[3].out;
+        // 排他的論理和の最初のゲートは、両方が1のときだけ0。
+        bool both_n = r.difference[i].gates[0].out;
+        if (i == 0) {
+            r.match[0] = nexus_nand(different, different);
+            r.common[0] = nexus_nand(both_n, both_n);
+            continue;
+        }
+        unsigned prev = i - 1;
+        r.same[prev] = nexus_nand(different, different);
+        r.match_n[prev] = nexus_nand(r.match[prev].out, r.same[prev].out);
+        r.match[i] = nexus_nand(r.match_n[prev].out, r.match_n[prev].out);
+        r.common_n[prev] = nexus_nand(r.common[prev].out, r.common[prev].out);
+        r.common[i] = nexus_nand(r.common_n[prev].out, both_n);
+    }
+    r.valid_n = nexus_nand(r.match[FLASH_LENGTH_BITS - 1].out,
+                           r.common[FLASH_LENGTH_BITS - 1].out);
+    r.valid = nexus_nand(r.valid_n.out, r.valid_n.out);
+    r.start_n = nexus_nand(flash_permissions(f).program.out, r.valid.out);
+    r.start = nexus_nand(r.start_n.out, r.start_n.out);
+    return r;
+}
+
 static inline bool flash_erase(MensFlash *f)
 {
     if (!flash_permissions(f).erase.out)
@@ -204,8 +243,9 @@ static inline FlashState flash_state(const FlashScan *s)
 
 static inline bool flash_program(MensFlash *f, const uint8_t *source, size_t size)
 {
-    bool start = flash_permissions(f).program.out;
-    if (!start || !source || !size || size != f->size)
+    bool start = flash_request(f, size).start.out;
+    // 回路の判定とは独立に、配列の接続と長さを確認する。
+    if (!start || !source || !f->cells || !size || size != f->size)
         return false;
     FlashScan s = flash_scan(f->scan, false, size, start);
     f->scan = flash_state(&s);

@@ -628,6 +628,45 @@ static void check_flash_gate(NexusGate gate, bool a, bool b)
     assert(gate.a == a && gate.b == b && gate.out == !(a && b));
 }
 
+static void check_flash_request(void)
+{
+    const size_t top = SIZE_MAX / 2 + 1;
+    const size_t lengths[] = {0, 1, 2, 255, 256, 257, top, top + 1, SIZE_MAX};
+    for (size_t i = 0; i < sizeof lengths / sizeof lengths[0]; ++i) {
+        for (size_t j = 0; j < sizeof lengths / sizeof lengths[0]; ++j) {
+            size_t n = lengths[i], capacity = lengths[j];
+            MensFlash f = {.size=capacity, .mode=FLASH_PROGRAM, .initialized=true};
+            FlashRequest r = flash_request(&f, n);
+            for (unsigned k = 0; k < sizeof(size_t) * 8; ++k) {
+                size_t mask = (size_t)1 << k, prefix = mask | (mask - 1);
+                check_flash_gate(r.difference[k].gates[0], (n & mask) != 0, (capacity & mask) != 0);
+                assert(r.match[k].out == ((n & prefix) == (capacity & prefix)));
+                assert(r.common[k].out == ((n & capacity & prefix) != 0));
+            }
+            assert(r.start.out == (n != 0 && n == capacity));
+            if (capacity == 256 && n >= 255 && n <= 257)
+                printf("flash request=%zu capacity=%zu match=%d common=%d start=%d\n",
+                       n, capacity, r.valid_n.a, r.valid_n.b, r.start.out);
+        }
+    }
+
+    uint8_t cells[] = {255, 255}, data[] = {1, 2, 3};
+    MensFlash f = {.cells=cells, .size=2, .mode=FLASH_PROGRAM, .initialized=true,
+                   .scan={7, false, true}};
+    assert(!flash_program(&f, NULL, 2));
+    f.cells = NULL;
+    assert(!flash_program(&f, data, 2));
+    f.cells = cells;
+    const size_t rejected[] = {0, 1, 3};
+    for (size_t i = 0; i < sizeof rejected / sizeof rejected[0]; ++i) {
+        assert(!flash_program(&f, data, rejected[i]));
+        assert(f.scan.index == 7 && !f.scan.passed && f.scan.done);
+        assert(cells[0] == 255 && cells[1] == 255);
+    }
+    assert(flash_program(&f, data, 2));
+    assert(memcmp(cells, data, 2) == 0);
+}
+
 static void check_flash_permissions(void)
 {
     const FlashMode modes[] = {FLASH_OFF, FLASH_PROGRAM, FLASH_RUN};
@@ -648,6 +687,7 @@ static void check_flash_permissions(void)
             check_flash_gate(s.erase, !erase, !erase);
             check_flash_gate(s.program_n, erase, initialized != 0);
             check_flash_gate(s.program, !program, !program);
+            assert(flash_request(&f, 1).start.out == program);
             assert(flash_program(&f, &data, 1) == program);
             assert(cell == (program ? 1 : 5));
             assert(flash_erase(&f) == erase);
@@ -875,6 +915,7 @@ static void check_flash(void)
     check_flash_start();
     check_flash_lengths();
     check_flash_scan();
+    check_flash_request();
     check_flash_permissions();
     check_flash_transition();
     // Nucleus と Testa。通常起動では同じ命令列を Interpres で変換する。
