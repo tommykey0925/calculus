@@ -702,6 +702,8 @@ static void check_flash_permissions(void)
 static void check_flash_transition(void)
 {
     unsigned accepted = 0, rejected = 0;
+    FlashScan accept = flash_scan((FlashState){0, true, false}, false, 1, false);
+    FlashScan reject = flash_scan((FlashState){0, true, false}, true, 1, false);
     for (unsigned old = 0; old < 256; ++old) {
         for (unsigned next = 0; next < 256; ++next) {
             uint8_t cell = (uint8_t)old, data = (uint8_t)next;
@@ -729,6 +731,14 @@ static void check_flash_transition(void)
             check_flash_gate(s.needs_erase, !(rises & 15), !(rises & 240));
             bool allowed = (old & next) == next;
             assert(s.needs_erase.out == !allowed);
+            FlashTransfer t = flash_transfer(allowed ? &accept : &reject, cell, data);
+            for (unsigned i = 0; i < 8; ++i) {
+                unsigned mask = 1u << i;
+                check_flash_gate(t.keep_n[i], !allowed, (old & mask) != 0);
+                check_flash_gate(t.take_n[i], allowed, (next & mask) != 0);
+                check_flash_gate(t.out[i], t.keep_n[i].out, t.take_n[i].out);
+            }
+            assert(t.value == (allowed ? next : old));
             assert(flash_program(&f, &data, 1) == allowed);
             assert(cell == (allowed ? next : old));
             if (allowed)
@@ -915,6 +925,13 @@ static void check_flash_scan(void)
             if (i == 2) {
                 bool active = s.done_high.output.not_q.out;
                 assert(!active);
+                for (unsigned j = 0; j < 3; ++j) {
+                    FlashTransfer t = flash_transfer(&s, cells[j], data[j]);
+                    assert(t.value == (faults ? cells[j] : data[j]));
+                    if (j == 0 && (faults == 0 || faults == 2 || faults == 4))
+                        printf("flash faults=%u write=%d first=%02X->%02X\n",
+                               faults, s.write.out, cells[j], t.value);
+                }
                 // 末尾の入力を再び与えても、次の要求までは書き込まない。
                 FlashScan idle = flash_scan((FlashState){i, true, !active}, false, 3, false);
                 assert(idle.done_high.output.q.out && !idle.write.out);
