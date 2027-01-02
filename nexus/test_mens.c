@@ -733,7 +733,7 @@ static void check_flash_end(size_t index, size_t size)
     }
     assert(end.last == (next == size));
     assert(end.next == next);
-    FlashScan s = flash_scan(true, false, index, size, true);
+    FlashScan s = flash_scan((FlashState){index, true, false}, false, size, false);
     check_flag_phases(&s.done_low, &s.done_high, false, next == size);
     assert(s.low.front == next && s.low.output == index);
     assert(s.high.front == next && s.high.output == next);
@@ -749,6 +749,45 @@ static void check_flash_end(size_t index, size_t size)
                    s.low.front, s.low.output, s.high.front, s.high.output,
                    feedback.next, held.front, held.output);
     }
+}
+
+static void check_flash_start(void)
+{
+    // 次の候補が全桁1でも、開始時に配列は読まない。
+    FlashScan reset = flash_scan((FlashState){SIZE_MAX - 1, false, true}, true, SIZE_MAX, true);
+    assert(reset.low.output == SIZE_MAX - 1 && reset.low.front == 0 && reset.high.output == 0);
+    check_flag_phases(&reset.pass_low, &reset.pass_high, false, true);
+    check_flag_phases(&reset.done_low, &reset.done_high, true, false);
+    assert(!reset.write.out);
+
+    uint8_t cell = 0xfe;
+    MensFlash f = {.cells=&cell, .size=1, .mode=FLASH_PROGRAM, .initialized=true};
+    const uint8_t requests[] = {0xfc, 0xfd, 0xf8};
+    for (unsigned i = 0; i < sizeof requests; ++i) {
+        FlashState old = f.scan;
+        FlashScan s = flash_scan(old, false, 1, flash_permissions(&f).program.out);
+        check_flash_gate(s.start_n, true, true);
+        check_flash_gate(s.done_n, true, false);
+        check_flash_gate(s.index_n[0], old.index == 0, false);
+        assert(s.low.front == 0 && s.low.output == old.index);
+        assert(s.high.front == 0 && s.high.output == 0);
+        check_flag_phases(&s.pass_low, &s.pass_high, old.passed, true);
+        check_flag_phases(&s.done_low, &s.done_high, old.done, false);
+        assert(!s.finish.out && !s.write.out);
+        bool ok = flash_program(&f, &requests[i], 1);
+        assert(ok == (i != 1) && cell == (i == 2 ? 0xf8 : 0xfc));
+        assert(f.scan.index == 1 && f.scan.done && f.scan.passed == ok);
+        printf("flash start low=%zu/%zu,%d/%d,%d/%d high=%zu,%d,%d write=%d ok=%d cell=%02X\n",
+               s.low.front, s.low.output, s.pass_low.front.q.out, s.pass_low.output.q.out,
+               s.done_low.front.q.out, s.done_low.output.q.out, s.high.output,
+               s.pass_high.output.q.out, s.done_high.output.q.out, s.write.out, ok, cell);
+    }
+    flash_power_off(&f);
+    assert(!f.scan.index && !f.scan.passed && !f.scan.done);
+    uint8_t zero = 0;
+    assert(!flash_program(&f, &zero, 1) && cell == 0xf8 && !f.scan.done);
+    assert(flash_power_on(&f, FLASH_RUN));
+    assert(!flash_program(&f, &zero, 1) && cell == 0xf8 && !f.scan.done);
 }
 
 static void check_flash_lengths(void)
@@ -770,6 +809,7 @@ static void check_flash_lengths(void)
             assert(flash_end(i, n).last == (i + 1 == n));
         }
         assert(flash_program(&f, data, n) == (n != 0));
+        assert(f.scan.index == n && f.scan.passed == (n != 0) && f.scan.done == (n != 0));
         assert(memcmp(cells, data, n) == 0);
         if (n < sizeof cells)
             assert(cells[n] == 0xfe);
@@ -786,14 +826,14 @@ static void check_flash_scan(void)
             bool bad = (faults & (1u << i)) != 0;
             data[i] = bad ? 1 : 0;
             FlashTransition byte = flash_transition(cells[i], data[i]);
-            FlashScan s = flash_scan(passed, byte.needs_erase.out, i, 3, true);
+            FlashScan s = flash_scan((FlashState){i, passed, false}, byte.needs_erase.out, 3, false);
             check_flag_phases(&s.done_low, &s.done_high, false, i == 2);
             check_flash_gate(s.done, true, i != 2);
             if (i == 2) {
                 bool active = s.done_high.output.not_q.out;
                 assert(!active);
                 // 末尾の入力を再び与えても、次の要求までは書き込まない。
-                FlashScan idle = flash_scan(true, false, i, 3, active);
+                FlashScan idle = flash_scan((FlashState){i, true, !active}, false, 3, false);
                 assert(idle.done_high.output.q.out && !idle.write.out);
                 MensFlag held = mens_flag_phase(&s.high, s.done_high.front.q.out,
                                                  s.done_high.output.q.out, false);
@@ -810,7 +850,7 @@ static void check_flash_scan(void)
             bool write = faults == 0 && i == 2;
             check_flash_gate(s.safe, bad, bad);
             check_flash_gate(s.passed_n, prior, !bad);
-            check_flash_gate(s.passed, !valid, !valid);
+            check_flash_gate(s.passed, !valid, true);
             check_flash_gate(s.write_n, valid, i == 2);
             check_flash_gate(s.write, !write, !write);
             check_flag_phases(&s.pass_low, &s.pass_high, prior, valid);
@@ -832,6 +872,7 @@ static void check_flash_scan(void)
 
 static void check_flash(void)
 {
+    check_flash_start();
     check_flash_lengths();
     check_flash_scan();
     check_flash_permissions();
