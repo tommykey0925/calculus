@@ -6,6 +6,12 @@
 
 typedef enum { FLASH_OFF, FLASH_PROGRAM, FLASH_RUN } FlashMode;
 
+// 立ち上がり直後の検査状態。前段と後段は同じ値を持つ。
+typedef struct {
+    size_t index;
+    bool passed, done;
+} FlashState;
+
 // cells は命令専用。元の命令列と作業領域には別の配列を使う。
 typedef struct {
     uint8_t *cells;
@@ -13,6 +19,7 @@ typedef struct {
     bool initialized;
     FlashMode mode;
     Mens cpu;
+    FlashState scan;
 } MensFlash;
 
 static inline bool flash_power_on(MensFlash *f, FlashMode mode)
@@ -32,6 +39,7 @@ static inline void flash_power_off(MensFlash *f)
     if (f->cpu.work)
         memset(f->cpu.work, 0, f->cpu.work_size);
     f->cpu = (Mens){0};
+    f->scan = (FlashState){0};
     f->mode = FLASH_OFF;
 }
 
@@ -141,58 +149,75 @@ typedef struct {
     NexusGate safe, passed_n, passed, write_n, write;
     MensPhase low, high;
     MensFlag pass_low, pass_high;
-    NexusGate done, finish_n, finish;
+    NexusGate start_n, done, done_n, done_input, finish_n, finish;
+    NexusGate index_n[sizeof(size_t) * 8], index_input[sizeof(size_t) * 8];
     MensFlag done_low, done_high;
 } FlashScan;
 
-static inline FlashScan flash_scan(bool prior, bool needs_erase, size_t index,
-                                   size_t size, bool active)
+static inline FlashScan flash_scan(FlashState old, bool needs_erase, size_t size, bool start)
 {
+    size_t index = old.index;
+    bool prior = old.passed, active = !old.done;
     FlashEnd end = flash_end(index, size);
     FlashScan s = {0};
+    s.start_n = nexus_nand(start, start);
     s.safe = nexus_nand(needs_erase, needs_erase);
     s.passed_n = nexus_nand(prior, s.safe.out);
-    s.passed = nexus_nand(s.passed_n.out, s.passed_n.out);
+    s.passed = nexus_nand(s.passed_n.out, s.start_n.out);
     // active は終了の後段の反転出力。最上位の一致を反転する前の線を使う。
     bool last_n = end.upper[sizeof(size_t) * 8 - 2].match_n.out;
     s.done = nexus_nand(active, last_n);
+    // 開始時は終了と位置を0にする。合否と同じ開始信号の反転を使う。
+    s.done_n = nexus_nand(s.done.out, s.start_n.out);
+    s.done_input = nexus_nand(s.done_n.out, s.done_n.out);
+    size_t next = 0;
+    for (unsigned i = 0; i < sizeof(size_t) * 8; ++i) {
+        size_t mask = (size_t)1 << i;
+        s.index_n[i] = nexus_nand((end.next & mask) != 0, s.start_n.out);
+        s.index_input[i] = nexus_nand(s.index_n[i].out, s.index_n[i].out);
+        if (s.index_input[i].out)
+            next |= mask;
+    }
     // 立ち上がり後は両段が等しい。合否、位置、終了に同じクロックを渡す。
     s.low.clock_n = nexus_nand(false, false);
     s.pass_low = mens_flag_phase(&s.low, prior, prior, s.passed.out);
-    s.done_low = mens_flag_phase(&s.low, !active, !active, s.done.out);
-    mens_address_phase(&s.low, index, index, end.next);
+    s.done_low = mens_flag_phase(&s.low, old.done, old.done, s.done_input.out);
+    mens_address_phase(&s.low, index, index, next);
     s.high.clock_n = nexus_nand(true, true);
     s.pass_high = mens_flag_phase(&s.high, s.pass_low.front.q.out,
                                  s.pass_low.output.q.out, s.passed.out);
-    mens_address_phase(&s.high, s.low.front, s.low.output, end.next);
+    mens_address_phase(&s.high, s.low.front, s.low.output, next);
     s.done_high = mens_flag_phase(&s.high, s.done_low.front.q.out,
-                                 s.done_low.output.q.out, s.done.out);
-    s.finish_n = nexus_nand(active, end.last);
+                                 s.done_low.output.q.out, s.done_input.out);
+    // 未終了から終了に変わる回だけ。開始中は末尾でも終了しない。
+    s.finish_n = nexus_nand(active, s.done_input.out);
     s.finish = nexus_nand(s.finish_n.out, s.finish_n.out);
     s.write_n = nexus_nand(s.passed.out, s.finish.out);
     s.write = nexus_nand(s.write_n.out, s.write_n.out);
     return s;
 }
 
+static inline FlashState flash_state(const FlashScan *s)
+{
+    return (FlashState){s->high.output, s->pass_high.output.q.out, s->done_high.output.q.out};
+}
+
 static inline bool flash_program(MensFlash *f, const uint8_t *source, size_t size)
 {
-    bool passed = flash_permissions(f).program.out;
-    if (!passed || !source || size != f->size)
+    bool start = flash_permissions(f).program.out;
+    if (!start || !source || !size || size != f->size)
         return false;
-    bool write = false;
-    size_t i = 0;
-    bool active = true;
-    while (active) {
+    FlashScan s = flash_scan(f->scan, false, size, start);
+    f->scan = flash_state(&s);
+    while (s.done_high.output.not_q.out) {
+        size_t i = f->scan.index;
         if (i >= size)
             return false;
         FlashTransition byte = flash_transition(f->cells[i], source[i]);
-        FlashScan s = flash_scan(passed, byte.needs_erase.out, i, size, active);
-        active = s.done_high.output.not_q.out;
-        i = s.high.output;
-        passed = s.pass_high.output.q.out;
-        write = s.write.out;
+        s = flash_scan(f->scan, byte.needs_erase.out, size, false);
+        f->scan = flash_state(&s);
     }
-    if (!write)
+    if (!s.write.out)
         return false;
     memmove(f->cells, source, size);
     return true;
