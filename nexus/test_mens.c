@@ -699,6 +699,48 @@ static void check_flash_permissions(void)
     }
 }
 
+static void check_flash_erase(void)
+{
+    uint8_t cells[256], data[256], erased[256];
+    MensFlash f = {.cells=cells, .size=sizeof cells};
+    for (unsigned i = 0; i < sizeof data; ++i)
+        data[i] = (uint8_t)i;
+    memset(erased, 255, sizeof erased);
+    assert(!flash_erase(&f) && !f.initialized);
+    assert(flash_power_on(&f, FLASH_PROGRAM));
+    assert(flash_erase(&f) && f.initialized);
+    assert(memcmp(cells, erased, sizeof cells) == 0);
+    assert(flash_program(&f, data, sizeof data));
+    flash_power_off(&f);
+    const FlashMode modes[] = {FLASH_OFF, FLASH_RUN, FLASH_PROGRAM};
+    for (size_t m = 0; m < 3; ++m) {
+        if (modes[m] != FLASH_OFF)
+            assert(flash_power_on(&f, modes[m]));
+        bool erase = modes[m] == FLASH_PROGRAM;
+        FlashPermissions p = flash_permissions(&f);
+        for (unsigned i = 0; i < sizeof cells; ++i) {
+            FlashErase e = flash_erase_byte(&p, cells[i]);
+            for (unsigned bit = 0; bit < 8; ++bit) {
+                bool held = (i & (1u << bit)) != 0;
+                check_flash_gate(e.not_held[bit], held, held);
+                check_flash_gate(e.out[bit], !held, !erase);
+            }
+            assert(e.value == (erase ? 255 : i));
+        }
+        assert(flash_erase(&f) == erase && f.initialized);
+        assert(memcmp(cells, erase ? erased : data, sizeof cells) == 0);
+        printf("flash erase=%d mode=%d bytes=%zu cell85=%02X\n",
+               erase, modes[m], sizeof cells, (unsigned)cells[85]);
+        if (erase) {
+            memset(data, 0xa5, sizeof data);
+            assert(flash_program(&f, data, sizeof data));
+        }
+        flash_power_off(&f);
+    }
+    assert(flash_power_on(&f, FLASH_RUN));
+    assert(memcmp(f.cpu.memory, data, sizeof cells) == 0);
+}
+
 static void check_flash_transition(void)
 {
     unsigned accepted = 0, rejected = 0;
@@ -978,6 +1020,7 @@ static void check_flash(void)
     check_flash_scan();
     check_flash_request();
     check_flash_permissions();
+    check_flash_erase();
     check_flash_transition();
     // Nucleus と Testa。通常起動では同じ命令列を Interpres で変換する。
     uint8_t source[] = {9,0, 9,1, 9,2, 9,3, 8,10, 5,0, 2,170, 7,20,
