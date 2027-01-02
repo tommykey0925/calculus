@@ -241,6 +241,33 @@ static inline FlashState flash_state(const FlashScan *s)
     return (FlashState){s->high.output, s->pass_high.output.q.out, s->done_high.output.q.out};
 }
 
+// 同じ位置の保持値を上位、要求値を下位に配線する。
+typedef struct {
+    size_t levels;
+    NexusGate inverted[FLASH_LENGTH_BITS];
+    MensRowChoice path[FLASH_LENGTH_BITS];
+    uint8_t held, requested;
+} FlashSelection;
+
+static inline bool flash_select(FlashSelection *s, const MensFlash *f,
+                                const uint8_t *source, size_t size)
+{
+    *s = (FlashSelection){0};
+    size_t index = f->scan.index;
+    if (f->scan.done || index >= size || size != f->size || !f->cells || !source)
+        return false;
+    // 最大の有効位置を右にずらせば、容量が最大値でも桁数が求まる。
+    for (size_t top = size - 1; top; top >>= 1) {
+        bool right = ((index >> s->levels) & 1) != 0;
+        s->inverted[s->levels++] = nexus_nand(right, right);
+    }
+    MensRowInputs inputs = {f->cells, source, 1, index, s->inverted, s->path};
+    uint16_t pair = mens_row_tree(&inputs, 0, size, s->levels);
+    s->held = (uint8_t)(pair >> 8);
+    s->requested = (uint8_t)pair;
+    return true;
+}
+
 static inline bool flash_program(MensFlash *f, const uint8_t *source, size_t size)
 {
     bool start = flash_request(f, size).start.out;
@@ -250,10 +277,10 @@ static inline bool flash_program(MensFlash *f, const uint8_t *source, size_t siz
     FlashScan s = flash_scan(f->scan, false, size, start);
     f->scan = flash_state(&s);
     while (s.done_high.output.not_q.out) {
-        size_t i = f->scan.index;
-        if (i >= size)
+        FlashSelection selected;
+        if (!flash_select(&selected, f, source, size))
             return false;
-        FlashTransition byte = flash_transition(f->cells[i], source[i]);
+        FlashTransition byte = flash_transition(selected.held, selected.requested);
         s = flash_scan(f->scan, byte.needs_erase.out, size, false);
         f->scan = flash_state(&s);
     }

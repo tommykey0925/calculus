@@ -830,6 +830,49 @@ static void check_flash_start(void)
     assert(!flash_program(&f, &zero, 1) && cell == 0xf8 && !f.scan.done);
 }
 
+static void check_flash_selection(void)
+{
+    uint8_t cells[257], data[257];
+    for (size_t i = 0; i < sizeof cells; ++i) {
+        cells[i] = (uint8_t)i;
+        data[i] = (uint8_t)(i * 37 + 1 + (i >> 8));
+    }
+    const size_t sizes[] = {1, 3, 26, 256, 257};
+    for (size_t n = 0; n < sizeof sizes / sizeof sizes[0]; ++n) {
+        MensFlash f = {.cells=cells, .size=sizes[n]};
+        FlashSelection s;
+        for (size_t i = 0; i < f.size; ++i) {
+            f.scan.index = i;
+            assert(flash_select(&s, &f, data, f.size));
+            assert(s.held == cells[i] && s.requested == data[i]);
+            uint16_t pair = (uint16_t)((unsigned)cells[i] << 8 | data[i]);
+            size_t bit = 0;
+            for (size_t span = 1; span < f.size; span <<= 1, ++bit) {
+                bool right = (i & span) != 0;
+                check_flash_gate(s.inverted[bit], right, right);
+                MensRowChoice p = s.path[bit];
+                assert(p.used == (right || (i / span + 1) * span < f.size));
+                if (p.used) {
+                    assert((right ? p.right : p.left) == pair && p.out == pair);
+                    assert(p.left_n == (right ? UINT16_MAX : (uint16_t)~pair));
+                    assert(p.right_n == (right ? (uint16_t)~pair : UINT16_MAX));
+                }
+            }
+            assert(s.levels == bit);
+            if (f.size == 257 && i >= 255)
+                printf("flash index=%zu pair=%04X low=%d high=%d levels=%zu\n",
+                       i, (unsigned)pair, s.path[0].used, s.path[8].used, bit);
+        }
+        f.scan.done = true;
+        assert(!flash_select(&s, &f, data, f.size));
+        f.scan = (FlashState){.index=f.size};
+        assert(!flash_select(&s, &f, data, f.size));
+        f.scan.index = 0;
+        assert(!flash_select(&s, &f, data, f.size - 1));
+        assert(!flash_select(&s, &f, NULL, f.size));
+    }
+}
+
 static void check_flash_lengths(void)
 {
     for (size_t n = 1; n; n <<= 1) {
@@ -913,6 +956,7 @@ static void check_flash_scan(void)
 static void check_flash(void)
 {
     check_flash_start();
+    check_flash_selection();
     check_flash_lengths();
     check_flash_scan();
     check_flash_request();

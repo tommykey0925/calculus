@@ -293,17 +293,26 @@ static inline void mens_address_phase(MensPhase *p, size_t front, size_t pc, siz
 }
 
 // 完全な行を下位番地側から二つずつまとめる。片側だけなら直結する。
-static inline uint16_t mens_rows(MensSignals *s, const uint8_t *memory,
-                                 size_t first, size_t rows, size_t levels)
+typedef struct {
+    const uint8_t *high, *low;
+    size_t stride, row;
+    const NexusGate *inverted;
+    MensRowChoice *path;
+} MensRowInputs;
+
+static inline uint16_t mens_row_tree(const MensRowInputs *s, size_t first,
+                                     size_t rows, size_t levels)
 {
-    if (rows == 1)
-        return (uint16_t)((unsigned)memory[2 * first] << 8 | memory[2 * first + 1]);
+    if (rows == 1) {
+        size_t offset = s->stride * first;
+        return (uint16_t)((unsigned)s->high[offset] << 8 | s->low[offset]);
+    }
     size_t bit = levels - 1;
     size_t half = (size_t)1 << bit;
     if (rows <= half)
-        return mens_rows(s, memory, first, rows, bit);
-    uint16_t left = mens_rows(s, memory, first, half, bit);
-    uint16_t right = mens_rows(s, memory, first + half, rows - half, bit);
+        return mens_row_tree(s, first, rows, bit);
+    uint16_t left = mens_row_tree(s, first, half, bit);
+    uint16_t right = mens_row_tree(s, first + half, rows - half, bit);
     // 各桁の否定論理積を16本並列で評価。記録は選択行を含む経路だけ残す。
     NexusGate line = s->inverted[bit];
     uint16_t left_n = (uint16_t)~(left & (line.out ? UINT16_MAX : 0));
@@ -312,6 +321,13 @@ static inline uint16_t mens_rows(MensSignals *s, const uint8_t *memory,
     if (first <= s->row && s->row < first + rows)
         s->path[bit] = (MensRowChoice){true, left, right, left_n, right_n, out};
     return out;
+}
+
+static inline uint16_t mens_rows(MensSignals *s, const uint8_t *memory,
+                                 size_t first, size_t rows, size_t levels)
+{
+    MensRowInputs inputs = {memory, memory + 1, 2, s->row, s->inverted, s->path};
+    return mens_row_tree(&inputs, first, rows, levels);
 }
 
 static inline void mens_latch_instruction(MensSignals *s, uint16_t word, bool load)
