@@ -100,11 +100,36 @@ static inline FlashRequest flash_request(const MensFlash *f, size_t size)
     return r;
 }
 
+// 消去を要求したときの次の保持値は、旧値と消去許可の論理和。
+typedef struct {
+    NexusGate not_held[8], out[8];
+    uint8_t value;
+} FlashErase;
+
+static inline FlashErase flash_erase_byte(const FlashPermissions *p, uint8_t held)
+{
+    FlashErase e = {0};
+    for (unsigned i = 0; i < 8; ++i) {
+        unsigned mask = 1u << i;
+        bool bit = (held & mask) != 0;
+        e.not_held[i] = nexus_nand(bit, bit);
+        e.out[i] = nexus_nand(e.not_held[i].out, p->erase_n.out);
+        if (e.out[i].out)
+            e.value |= (uint8_t)mask;
+    }
+    return e;
+}
+
 static inline bool flash_erase(MensFlash *f)
 {
-    if (!flash_permissions(f).erase.out)
+    FlashPermissions p = flash_permissions(f);
+    if (!p.erase.out)
         return false;
-    memset(f->cells, 0xff, f->size);
+    for (size_t i = 0; i < f->size; ++i) {
+        // 初回は旧値にかかわらず1になるので、未初期化の配列を読まない。
+        uint8_t held = f->initialized ? f->cells[i] : 0;
+        f->cells[i] = flash_erase_byte(&p, held).value;
+    }
     f->initialized = true;
     return true;
 }
